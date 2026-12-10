@@ -4,6 +4,7 @@ import net.joelinn.quartz.jobstore.RedisJobStore;
 import org.apache.commons.pool2.impl.GenericObjectPool;
 import org.junit.jupiter.api.Test;
 import org.quartz.JobDetail;
+import org.quartz.JobPersistenceException;
 import org.quartz.Trigger;
 import org.quartz.spi.SchedulerSignaler;
 
@@ -66,7 +67,7 @@ public class RedisJobStoreTest extends BaseTest{
             store.setSoTimeout(250);
             store.initialize(null, mock(SchedulerSignaler.class));
             final long start = System.nanoTime();
-            assertThrows(Exception.class, store::getNumberOfJobs);
+            assertThrows(JobPersistenceException.class, store::getNumberOfJobs);
             final long waited = (System.nanoTime() - start) / 1_000_000;
             store.shutdown();
             // The default, 3,000 ms, or 1.2.0's 2,000 ms would take much longer

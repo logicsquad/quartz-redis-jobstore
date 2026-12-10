@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.*;
 import redis.clients.jedis.commands.JedisCommands;
+import redis.clients.jedis.exceptions.JedisException;
 import redis.clients.jedis.util.Pool;
 
 import java.util.*;
@@ -1259,32 +1260,48 @@ public class RedisJobStore implements JobStore {
      * @throws JobPersistenceException
      */
     protected <T> T doWithLock(LockCallback<T> callback, String errorMessage) throws JobPersistenceException {
-        JedisCommands jedis = null;
+        if (errorMessage == null || errorMessage.isEmpty()) {
+            errorMessage = "Job storage error.";
+        }
+        // jedis's exceptions are unchecked, and Quartz's callers catch only a JobPersistenceException, so a Redis that
+        // can't be reached, or is lost, must end as one, whether at the connection, in the work or at the unlock.
+        final JedisCommands jedis;
         try {
             jedis = getResource();
-            try {
-                storage.waitForLock(jedis);
-                return callback.doWithLock(jedis);
-            } catch (ObjectAlreadyExistsException e) {
-                throw e;
-            } catch (Exception e) {
-                if (errorMessage == null || errorMessage.isEmpty()) {
-                    errorMessage = "Job storage error.";
-                }
-                throw new JobPersistenceException(errorMessage, e);
-            } finally {
-                storage.unlock(jedis);
-            }
+        } catch (JedisException e) {
+            throw new JobPersistenceException(errorMessage, e);
+        }
+        JobPersistenceException failure = null;
+        try {
+            storage.waitForLock(jedis);
+            return callback.doWithLock(jedis);
+        } catch (ObjectAlreadyExistsException e) {
+            failure = e;
+            throw e;
+        } catch (Exception e) {
+            failure = new JobPersistenceException(errorMessage, e);
+            throw failure;
         } finally {
-            if (jedis != null && jedis instanceof Jedis) {
-                // only close if we're not using a JedisCluster instance
-                ((Jedis) jedis).close();
+            try {
+                storage.unlock(jedis);
+            } catch (JedisException e) {
+                // The work's own failure, if any, is the one to report
+                if (failure != null) {
+                    failure.addSuppressed(e);
+                } else {
+                    throw new JobPersistenceException(errorMessage, e);
+                }
+            } finally {
+                if (jedis instanceof Jedis) {
+                    // only close if we're not using a JedisCluster instance
+                    ((Jedis) jedis).close();
+                }
             }
         }
     }
 
 
-    private JedisCommands getResource() throws JobPersistenceException {
+    private JedisCommands getResource() {
         if (jedisCluster != null) {
             return jedisCluster;
         } else {

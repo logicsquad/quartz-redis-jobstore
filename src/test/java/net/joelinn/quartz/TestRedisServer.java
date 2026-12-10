@@ -14,11 +14,9 @@ import redis.clients.jedis.Jedis;
  * {@code mvn verify -Dredis.image=redis:6.0.5} tests against Redis 6.0.5.</p>
  */
 public final class TestRedisServer {
-    private static final int REDIS_PORT = 6379;
+    public static final int REDIS_PORT = 6379;
 
-    private static final GenericContainer<?> CONTAINER =
-            new GenericContainer<>(DockerImageName.parse(System.getProperty("redis.image", "valkey/valkey:9")))
-                    .withExposedPorts(REDIS_PORT);
+    private static final GenericContainer<?> CONTAINER = newContainer();
 
     static {
         CONTAINER.start();
@@ -32,6 +30,16 @@ public final class TestRedisServer {
 
     public static int port() {
         return CONTAINER.getMappedPort(REDIS_PORT);
+    }
+
+    /**
+     * Makes a server of a test's own, from the same image as the shared one, for a test that stops it.
+     *
+     * @return a container, not yet started
+     */
+    public static GenericContainer<?> newContainer() {
+        return new GenericContainer<>(DockerImageName.parse(System.getProperty("redis.image", "valkey/valkey:9")))
+                .withExposedPorts(REDIS_PORT);
     }
 
     /**
