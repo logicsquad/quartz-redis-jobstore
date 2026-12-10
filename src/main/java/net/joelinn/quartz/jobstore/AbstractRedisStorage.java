@@ -346,6 +346,23 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
+     * Move a trigger out of the error state: to paused if its group is paused, and otherwise to waiting, as Quartz's
+     * own stores do. A trigger in any other state is left as it is. This follows Lucee's fork of this project.
+     * @param triggerKey the key of the trigger to reset
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if the trigger's state can't be set
+     */
+    public void resetTriggerFromErrorState(final TriggerKey triggerKey, T jedis) throws JobPersistenceException {
+        final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
+        final Double score = jedis.zscore(redisSchema.triggerStateKey(RedisTriggerState.ERROR), triggerHashKey);
+        if (score == null) {
+            return;
+        }
+        final boolean groupPaused = jedis.sismember(redisSchema.pausedTriggerGroupsSet(), redisSchema.triggerGroupSetKey(triggerKey));
+        setTriggerState(groupPaused ? RedisTriggerState.PAUSED : RedisTriggerState.WAITING, score, triggerHashKey, jedis);
+    }
+
+    /**
      * Check if the job identified by the given key exists in storage
      * @param jobKey the key of the desired job
      * @param jedis a thread-safe Redis connection

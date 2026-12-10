@@ -13,6 +13,7 @@ import org.quartz.impl.JobDetailImpl;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,5 +54,25 @@ public class JobDetailMixinTest {
         assertEquals(testJob.getKey().getName(), jobDetail.getKey().getName());
         assertEquals(testJob.getKey().getGroup(), jobDetail.getKey().getGroup());
         assertEquals(testJob.getJobClass(), jobDetail.getJobClass());
+    }
+
+    @Test
+    public void serializedJobHasNoRenamedField() {
+        JobDetail testJob = JobBuilder.newJob(TestJob.class).withIdentity("testJob", "testGroup").build();
+
+        Map<String, Object> jsonMap = mapper.convertValue(testJob, new TypeReference<HashMap<String, Object>>() {});
+
+        assertThat(jsonMap, not(hasKey("concurrentExecutionDisallowed")));
+    }
+
+    @Test
+    public void jobWithRenamedFieldCanBeRead() throws Exception {
+        String json = "{\"name\":\"testJob\",\"group\":\"testGroup\",\"jobClass\":\"" + TestJob.class.getName()
+                + "\",\"durable\":false,\"concurrentExecutionDisallowed\":false}";
+
+        JobDetailImpl jobDetail = mapper.readValue(json, JobDetailImpl.class);
+
+        assertEquals(TestJob.class, jobDetail.getJobClass());
+        assertEquals("testJob", jobDetail.getKey().getName());
     }
 }

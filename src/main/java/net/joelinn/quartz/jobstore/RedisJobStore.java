@@ -28,6 +28,11 @@ import java.util.*;
 public class RedisJobStore implements JobStore {
     private static final Logger logger = LoggerFactory.getLogger(RedisJobStore.class);
 
+    /**
+     * Delay in milliseconds before trying again to acquire triggers
+     */
+    private static final long ACQUIRE_RETRY_DELAY = 15_000L;
+
     private Pool<Jedis> jedisPool;
 
     private JedisClusterCommandsWrapper jedisCluster;
@@ -383,6 +388,35 @@ public class RedisJobStore implements JobStore {
                 }
             }
         }, "Could not retrieve job.");
+    }
+
+    /**
+     * Retrieve the jobs in the groups that the given matcher matches, in no particular order.
+     *
+     * @param matcher the matcher with which to compare job groups
+     * @return the matching jobs, or an empty list if there are none
+     * @throws JobPersistenceException if a job can't be read
+     */
+    @Override
+    public List<JobDetail> getJobDetails(final GroupMatcher<JobKey> matcher) throws JobPersistenceException {
+        return doWithLock(new LockCallback<List<JobDetail>>() {
+            @Override
+            public List<JobDetail> doWithLock(JedisCommands jedis) throws JobPersistenceException {
+                final Set<JobKey> jobKeys = storage.getJobKeys(matcher, jedis);
+                List<JobDetail> jobs = new ArrayList<>(jobKeys.size());
+                for (JobKey jobKey : jobKeys) {
+                    try {
+                        final JobDetail job = storage.retrieveJob(jobKey, jedis);
+                        if (job != null) {
+                            jobs.add(job);
+                        }
+                    } catch (ClassNotFoundException e) {
+                        throw new JobPersistenceException("Error retrieving job: " + e.getMessage(), e);
+                    }
+                }
+                return jobs;
+            }
+        }, "Could not retrieve jobs.");
     }
 
     /**
@@ -785,6 +819,36 @@ public class RedisJobStore implements JobStore {
     }
 
     /**
+     * Get the triggers of the jobs in the groups that the job matcher matches, which are in groups that the trigger
+     * matcher matches. Quartz's {@code getTriggersByJobGroup()} and {@code getTriggersByTriggerGroup()} call this with
+     * one of the two matchers matching any group.
+     *
+     * @param jobMatcher the matcher with which to compare job groups
+     * @param triggerMatcher the matcher with which to compare trigger groups
+     * @return the matching triggers, or an empty list if there are none
+     * @throws JobPersistenceException if a trigger can't be read
+     */
+    @Override
+    public List<OperableTrigger> getTriggersByJobAndTriggerGroup(final GroupMatcher<JobKey> jobMatcher, final GroupMatcher<TriggerKey> triggerMatcher) throws JobPersistenceException {
+        return doWithLock(new LockCallback<List<OperableTrigger>>() {
+            @Override
+            public List<OperableTrigger> doWithLock(JedisCommands jedis) throws JobPersistenceException {
+                final Set<JobKey> jobKeys = storage.getJobKeys(jobMatcher, jedis);
+                List<OperableTrigger> triggers = new ArrayList<>();
+                for (JobKey jobKey : jobKeys) {
+                    final List<OperableTrigger> jobTriggers = storage.getTriggersForJob(jobKey, jedis);
+                    for (OperableTrigger trigger : jobTriggers) {
+                        if (triggerMatcher.isMatch(trigger.getKey())) {
+                            triggers.add(trigger);
+                        }
+                    }
+                }
+                return triggers;
+            }
+        }, "Could not retrieve triggers.");
+    }
+
+    /**
      * Get the current state of the identified <code>{@link org.quartz.Trigger}</code>.
      *
      * @param triggerKey the key of the trigger for which to retrieve state
@@ -1128,6 +1192,37 @@ public class RedisJobStore implements JobStore {
         } catch (JobPersistenceException e) {
             logger.error("Could not handle job completion.", e);
         }
+    }
+
+
+    /**
+     * Reset a trigger that is in the error state, as Quartz does when asked to through
+     * {@link Scheduler#resetTriggerFromErrorState(TriggerKey)}.
+     *
+     * @param triggerKey the key of the trigger to reset
+     * @throws JobPersistenceException if the trigger's state can't be read or set
+     */
+    @Override
+    public void resetTriggerFromErrorState(final TriggerKey triggerKey) throws JobPersistenceException {
+        doWithLock(new LockCallbackWithoutResult() {
+            @Override
+            public Void doWithLock(JedisCommands jedis) throws JobPersistenceException {
+                storage.resetTriggerFromErrorState(triggerKey, jedis);
+                return null;
+            }
+        }, "Could not reset trigger from error state.");
+    }
+
+    /**
+     * Return how long the scheduler waits before it tries again to acquire triggers, after failing twice or more in a
+     * row: 15,000 ms, which is the default that Quartz's {@code JobStoreSupport} gives itself.
+     *
+     * @param failureCount the number of failures so far
+     * @return the delay in milliseconds
+     */
+    @Override
+    public long getAcquireRetryDelay(int failureCount) {
+        return ACQUIRE_RETRY_DELAY;
     }
 
 

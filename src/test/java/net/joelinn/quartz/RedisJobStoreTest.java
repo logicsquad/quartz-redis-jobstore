@@ -51,5 +51,9 @@ public class RedisJobStoreTest extends BaseTest{
         assertEquals(0, (long) jedis.scard(schema.triggersSet()));
     }
 
-
+    @Test
+    public void acquireRetryDelay() {
+        // As JobStoreSupport's default; a store without one kills the scheduler thread after two failures
+        assertEquals(15_000L, jobStore.getAcquireRetryDelay(2));
+    }
 }

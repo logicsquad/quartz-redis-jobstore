@@ -496,7 +496,7 @@ public class StoreTriggerTest extends BaseTest{
             for (Trigger trigger : jobDetailSetEntry.getValue()) {
                 assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger.getKey()));
                 String triggerHashKey = schema.triggerHashKey(trigger.getKey());
-                if (jobDetailSetEntry.getKey().isConcurrentExectionDisallowed()) {
+                if (jobDetailSetEntry.getKey().isConcurrentExecutionDisallowed()) {
                     if (jedis.zscore(schema.triggerStateKey(RedisTriggerState.ACQUIRED), triggerHashKey) != null) {
                         assertThat("acquired trigger should be locked", jedis.get(schema.triggerLockKey(schema.triggerKey(triggerHashKey))), notNullValue());
                         lockedTriggers++;
@@ -583,5 +583,68 @@ public class StoreTriggerTest extends BaseTest{
         CronTriggerImpl newTrigger = getCronTrigger("newTrigger", "group1", JobKey.jobKey("foo", "bar"));
 
         assertThrows(JobPersistenceException.class, () -> jobStore.replaceTrigger(trigger1.getKey(), newTrigger));
+    }
+
+    @Test
+    public void getTriggersByJobAndTriggerGroup() throws Exception {
+        JobDetail job1 = getJobDetail("job1", "jobGroup1");
+        JobDetail job2 = getJobDetail("job2", "jobGroup2");
+        storeJobAndTriggers(job1, getCronTrigger("trigger1", "triggerGroup1", job1.getKey()),
+                getCronTrigger("trigger2", "triggerGroup2", job1.getKey()));
+        storeJobAndTriggers(job2, getCronTrigger("trigger3", "triggerGroup1", job2.getKey()));
+
+        assertThat(triggerKeys(jobStore.getTriggersByJobAndTriggerGroup(GroupMatcher.jobGroupEquals("jobGroup1"),
+                        GroupMatcher.triggerGroupEquals("triggerGroup1"))),
+                containsInAnyOrder(TriggerKey.triggerKey("trigger1", "triggerGroup1")));
+        assertThat(triggerKeys(jobStore.getTriggersByJobGroup(GroupMatcher.jobGroupEquals("jobGroup1"))),
+                containsInAnyOrder(TriggerKey.triggerKey("trigger1", "triggerGroup1"), TriggerKey.triggerKey("trigger2", "triggerGroup2")));
+        assertThat(triggerKeys(jobStore.getTriggersByTriggerGroup(GroupMatcher.triggerGroupEquals("triggerGroup1"))),
+                containsInAnyOrder(TriggerKey.triggerKey("trigger1", "triggerGroup1"), TriggerKey.triggerKey("trigger3", "triggerGroup1")));
+        assertThat(jobStore.getTriggersByJobAndTriggerGroup(GroupMatcher.jobGroupEquals("jobGroup2"),
+                GroupMatcher.triggerGroupEquals("triggerGroup2")), hasSize(0));
+    }
+
+    @Test
+    public void resetTriggerFromErrorState() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "group1", job.getKey());
+        storeJobAndTriggers(job, trigger);
+        jobStore.triggeredJobComplete(trigger, job, Trigger.CompletedExecutionInstruction.SET_TRIGGER_ERROR);
+        assertEquals(Trigger.TriggerState.ERROR, jobStore.getTriggerState(trigger.getKey()));
+
+        jobStore.resetTriggerFromErrorState(trigger.getKey());
+
+        assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    @Test
+    public void resetTriggerFromErrorStateInPausedGroup() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "group1", job.getKey());
+        storeJobAndTriggers(job, trigger);
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("group1"));
+        jobStore.triggeredJobComplete(trigger, job, Trigger.CompletedExecutionInstruction.SET_TRIGGER_ERROR);
+        assertEquals(Trigger.TriggerState.ERROR, jobStore.getTriggerState(trigger.getKey()));
+
+        jobStore.resetTriggerFromErrorState(trigger.getKey());
+
+        assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    @Test
+    public void resetTriggerFromErrorStateLeavesOtherStates() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "group1", job.getKey());
+        storeJobAndTriggers(job, trigger);
+        jobStore.pauseTrigger(trigger.getKey());
+
+        jobStore.resetTriggerFromErrorState(trigger.getKey());
+        jobStore.resetTriggerFromErrorState(TriggerKey.triggerKey("noSuchTrigger", "group1"));
+
+        assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    private static List<TriggerKey> triggerKeys(List<OperableTrigger> triggers) {
+        return triggers.stream().map(Trigger::getKey).toList();
     }
 }

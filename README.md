@@ -33,6 +33,7 @@ This project was inspired by [redis-quartz](https://github.com/RedisLabs/redis-q
 
 ## Requirements
 * Java 21 or higher
+* Quartz 2.5.2 or higher
 * Redis 2.6.12 or higher (3.0 or higher for Redis cluster)
 
 ## Installation

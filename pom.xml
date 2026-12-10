@@ -61,7 +61,7 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <!-- A rehearsal of the deploy workflow sets this to false -->
         <central.autoPublish>true</central.autoPublish>
-        <quartz.version>2.2.1</quartz.version>
+        <quartz.version>2.5.2</quartz.version>
         <jackson.version>2.23.0</jackson.version>
         <logback.version>1.1.7</logback.version>
         <junit.version>6.1.3</junit.version>
@@ -95,12 +95,6 @@
         <dependency>
             <groupId>org.quartz-scheduler</groupId>
             <artifactId>quartz</artifactId>
-            <version>${quartz.version}</version>
-        </dependency>
-
-        <dependency>
-            <groupId>org.quartz-scheduler</groupId>
-            <artifactId>quartz-jobs</artifactId>
             <version>${quartz.version}</version>
         </dependency>
 

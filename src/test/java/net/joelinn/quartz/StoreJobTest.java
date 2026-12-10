@@ -396,4 +396,43 @@ public class StoreJobTest extends BaseTest{
             assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger.getKey()));
         }
     }
+
+    @Test
+    public void getJobDetails() throws Exception {
+        jobStore.storeJob(getJobDetail("job1", "group1"), false);
+        jobStore.storeJob(getJobDetail("job2", "group1"), false);
+        jobStore.storeJob(getJobDetail("job3", "group2"), false);
+
+        List<JobDetail> jobs = jobStore.getJobDetails(GroupMatcher.jobGroupEquals("group1"));
+
+        assertThat(jobs.stream().map(JobDetail::getKey).toList(),
+                containsInAnyOrder(new JobKey("job1", "group1"), new JobKey("job2", "group1")));
+        for (JobDetail job : jobs) {
+            assertEquals(TestJob.class, job.getJobClass());
+        }
+        assertThat(jobStore.getJobDetails(GroupMatcher.jobGroupStartsWith("group")), hasSize(3));
+        assertThat(jobStore.getJobDetails(GroupMatcher.anyJobGroup()), hasSize(3));
+        assertThat(jobStore.getJobDetails(GroupMatcher.jobGroupEquals("group3")), hasSize(0));
+    }
+
+    @Test
+    public void storedJobHasNoRenamedField() throws Exception {
+        JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+
+        assertThat(jedis.hgetAll(schema.jobHashKey(job.getKey())), not(hasKey("concurrentExecutionDisallowed")));
+    }
+
+    @Test
+    public void retrieveJobStoredWithRenamedField() throws Exception {
+        // 1.2.0 wrote this field under Quartz 2.5, which renamed isConcurrentExectionDisallowed()
+        JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+        jedis.hset(schema.jobHashKey(job.getKey()), "concurrentExecutionDisallowed", "false");
+
+        JobDetail retrievedJob = jobStore.retrieveJob(job.getKey());
+
+        assertEquals(job.getJobClass(), retrievedJob.getJobClass());
+        assertEquals(job.getDescription(), retrievedJob.getDescription());
+    }
 }
