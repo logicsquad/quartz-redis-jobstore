@@ -21,7 +21,8 @@ on:
       - master
   # A manual run is a rehearsal: it deploys the version given, which the
   # Central Portal validates but doesn't publish. Drop the deployment in the
-  # Portal afterwards.
+  # Portal afterwards. Start one with:
+  #   gh workflow run deploy.yml --ref develop -f version=2.0-rc1
   workflow_dispatch:
     inputs:
       version:
