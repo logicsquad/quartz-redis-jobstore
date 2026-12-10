@@ -1,3 +1,6 @@
+[![Build Status](https://github.com/logicsquad/quartz-redis-jobstore/actions/workflows/build.yml/badge.svg?branch=develop)](https://github.com/logicsquad/quartz-redis-jobstore/actions/workflows/build.yml)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+
 quartz-redis-jobstore
 =====================
 
@@ -29,7 +32,7 @@ This project was inspired by [redis-quartz](https://github.com/RedisLabs/redis-q
 * All of the functionality of this library is covered by a [test suite](https://github.com/logicsquad/quartz-redis-jobstore/tree/develop/src/test/java/net/joelinn/quartz).
 
 ## Requirements
-* Java 7 or higher
+* Java 21 or higher
 * Redis 2.6.12 or higher (3.0 or higher for Redis cluster)
 
 ## Installation
