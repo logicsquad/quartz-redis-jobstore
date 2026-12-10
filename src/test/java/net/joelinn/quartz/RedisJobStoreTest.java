@@ -1,15 +1,23 @@
 package net.joelinn.quartz;
 
 import net.joelinn.quartz.jobstore.RedisJobStore;
+import org.apache.commons.pool2.impl.GenericObjectPool;
 import org.junit.jupiter.api.Test;
 import org.quartz.JobDetail;
 import org.quartz.Trigger;
+import org.quartz.spi.SchedulerSignaler;
 
+import java.lang.reflect.Field;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * Joe Linn
@@ -29,6 +37,61 @@ public class RedisJobStoreTest extends BaseTest{
         quartzProperties.setProperty("org.quartz.jobStore.database", "1");
 
         testJobStore(quartzProperties);
+    }
+
+    @Test
+    public void poolSettingsAreJobStoreProperties() throws Exception {
+        Properties quartzProperties = new Properties();
+        quartzProperties.setProperty("org.quartz.scheduler.instanceName", "testScheduler");
+        quartzProperties.setProperty("org.quartz.threadPool.threadCount", "3");
+        quartzProperties.setProperty("org.quartz.jobStore.class", RedisJobStore.class.getName());
+        quartzProperties.setProperty("org.quartz.jobStore.host", host);
+        quartzProperties.setProperty("org.quartz.jobStore.port", Integer.toString(port));
+        quartzProperties.setProperty("org.quartz.jobStore.database", "1");
+        // Quartz refuses a job store property that has no setter
+        quartzProperties.setProperty("org.quartz.jobStore.conTimeout", "5000");
+        quartzProperties.setProperty("org.quartz.jobStore.soTimeout", "5000");
+        quartzProperties.setProperty("org.quartz.jobStore.maxTotal", "16");
+
+        testJobStore(quartzProperties);
+    }
+
+    @Test
+    public void soTimeoutBoundsTheWaitForAReply() throws Exception {
+        // The kernel accepts the connection, and nothing ever replies
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            RedisJobStore store = new RedisJobStore();
+            store.setHost(silent.getInetAddress().getHostAddress());
+            store.setPort(silent.getLocalPort());
+            store.setSoTimeout(250);
+            store.initialize(null, mock(SchedulerSignaler.class));
+            final long start = System.nanoTime();
+            assertThrows(Exception.class, store::getNumberOfJobs);
+            final long waited = (System.nanoTime() - start) / 1_000_000;
+            store.shutdown();
+            // The default, 3,000 ms, or 1.2.0's 2,000 ms would take much longer
+            assertTrue(waited >= 200 && waited < 1_500, "waited " + waited + " ms");
+        }
+    }
+
+    @Test
+    public void maxTotalSizesThePool() throws Exception {
+        assertEquals(8, pool(jobStore).getMaxTotal());
+
+        RedisJobStore store = new RedisJobStore();
+        store.setHost(host);
+        store.setPort(port);
+        store.setMaxTotal(16);
+        store.initialize(null, mock(SchedulerSignaler.class));
+        assertEquals(16, pool(store).getMaxTotal());
+        assertTrue(pool(store).getTestOnBorrow());
+        store.shutdown();
+    }
+
+    private static GenericObjectPool<?> pool(RedisJobStore store) throws ReflectiveOperationException {
+        Field pool = RedisJobStore.class.getDeclaredField("jedisPool");
+        pool.setAccessible(true);
+        return (GenericObjectPool<?>) pool.get(store);
     }
 
     @Test

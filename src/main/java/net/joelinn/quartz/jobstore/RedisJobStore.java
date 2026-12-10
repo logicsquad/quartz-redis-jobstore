@@ -100,7 +100,7 @@ public class RedisJobStore implements JobStore {
     protected AbstractRedisStorage storage;
 
     /**
-     * socket connection timeout in ms
+     * Connection timeout in milliseconds, in every mode
      */
     protected int conTimeout = 3000;
 
@@ -110,9 +110,14 @@ public class RedisJobStore implements JobStore {
     protected int conRetries = 5;
 
     /**
-     * socket timeout in ms
+     * Socket timeout in milliseconds, in every mode
      */
     protected int soTimeout = 3000;
+
+    /**
+     * Largest number of connections in the pool (in cluster mode, in each node's pool); 8 is commons-pool2's default
+     */
+    protected int maxTotal = 8;
 
     /**
      * ssl flag
@@ -173,11 +178,14 @@ public class RedisJobStore implements JobStore {
 
         if (redisCluster && jedisCluster == null) {
             Set<HostAndPort> nodes = buildNodesSetFromHost();
-            jedisCluster = new JedisCluster(nodes, this.conTimeout, this.soTimeout, this.conRetries, this.password, new ConnectionPoolConfig());
+            ConnectionPoolConfig poolConfig = new ConnectionPoolConfig();
+            poolConfig.setMaxTotal(maxTotal);
+            jedisCluster = new JedisCluster(nodes, this.conTimeout, this.soTimeout, this.conRetries, this.password, poolConfig);
             storage = new RedisClusterStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
         } else if (jedisPool == null) {
             JedisPoolConfig jedisPoolConfig = new JedisPoolConfig();
             jedisPoolConfig.setTestOnBorrow(true);
+            jedisPoolConfig.setMaxTotal(maxTotal);
             if (redisSentinel) {
                 Set<HostAndPort> nodes = buildNodesSetFromHost();
                 Set<String> nodesAsStrings = new HashSet<>();
@@ -187,12 +195,12 @@ public class RedisJobStore implements JobStore {
                 if (logger.isDebugEnabled()) {
                     logger.debug("Instantiating JedisSentinelPool using master " + masterGroupName + " and hosts " + host);
                 }
-                jedisPool = new JedisSentinelPool(masterGroupName, nodesAsStrings, jedisPoolConfig, Protocol.DEFAULT_TIMEOUT, password, database);
+                jedisPool = new JedisSentinelPool(masterGroupName, nodesAsStrings, jedisPoolConfig, conTimeout, soTimeout, password, database);
             } else {
                 if (logger.isDebugEnabled()) {
                     logger.debug("Instantiating JedisPool using host " + host + " and port " + port);
                 }
-                jedisPool = new JedisPool(jedisPoolConfig, host, port, Protocol.DEFAULT_TIMEOUT, password, database, ssl);
+                jedisPool = new JedisPool(jedisPoolConfig, host, port, conTimeout, soTimeout, password, database, null, ssl);
             }
             storage = new RedisStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
         }
@@ -1325,6 +1333,33 @@ public class RedisJobStore implements JobStore {
 
     public void setSsl(String ssl){
         setSsl(Boolean.valueOf(ssl));
+    }
+
+    /**
+     * Sets how long to wait for a connection to Redis, in every mode.
+     *
+     * @param conTimeout the timeout in milliseconds (3,000 unless set)
+     */
+    public void setConTimeout(int conTimeout) {
+        this.conTimeout = conTimeout;
+    }
+
+    /**
+     * Sets how long to wait for a reply from Redis, in every mode.
+     *
+     * @param soTimeout the timeout in milliseconds (3,000 unless set)
+     */
+    public void setSoTimeout(int soTimeout) {
+        this.soTimeout = soTimeout;
+    }
+
+    /**
+     * Sets the largest number of connections that the pool holds. In cluster mode, each node has a pool this size.
+     *
+     * @param maxTotal the largest number of connections (8 unless set)
+     */
+    public void setMaxTotal(int maxTotal) {
+        this.maxTotal = maxTotal;
     }
 
     public void setKeyPrefix(String keyPrefix) {

@@ -86,7 +86,20 @@ org.quartz.jobStore.lockTimeout = 30000
 
 # enable SSL (defaults to false)
 org.quartz.jobStore.ssl = <true or false>
+
+# set how long to wait for a connection to Redis, in milliseconds (optional, defaults to 3000)
+org.quartz.jobStore.conTimeout = 3000
+
+# set how long to wait for a reply from Redis, in milliseconds (optional, defaults to 3000)
+org.quartz.jobStore.soTimeout = 3000
+
+# set the largest number of connections in the pool, or in each node's pool if clustered (optional, defaults to 8)
+org.quartz.jobStore.maxTotal = 8
 ```
+
+The two timeouts and `maxTotal` apply in every mode. Up to 1.2.0, only a
+cluster read the timeouts, and a single node or a sentinel's master
+waited 2,000 ms.
 
 ## Building
 The tests run against a server in Docker, which
