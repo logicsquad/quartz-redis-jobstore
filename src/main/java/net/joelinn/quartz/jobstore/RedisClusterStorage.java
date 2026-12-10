@@ -677,6 +677,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
 
             final Date previousFireTime = trigger.getPreviousFireTime();
             trigger.triggered(calendar);
+            storeTimesTriggered(trigger, triggerHashKey, jedis);
 
             JobDetail job = retrieveJob(trigger.getJobKey(), jedis);
             TriggerFiredBundle triggerFiredBundle = new TriggerFiredBundle(job, trigger, calendar, false, new Date(), trigger.getPreviousFireTime(), previousFireTime, trigger.getNextFireTime());

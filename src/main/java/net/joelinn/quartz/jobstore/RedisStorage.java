@@ -712,6 +712,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
 
             final Date previousFireTime = trigger.getPreviousFireTime();
             trigger.triggered(calendar);
+            storeTimesTriggered(trigger, triggerHashKey, jedis);
 
             // set the trigger state to WAITING
             final Date nextFireDate = trigger.getNextFireTime();

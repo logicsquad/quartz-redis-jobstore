@@ -16,6 +16,7 @@
 // Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz.jobstore;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.quartz.Calendar;
 import org.quartz.*;
@@ -53,6 +54,10 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * Name of trigger hash property which stores the trigger's last fire time
      */
     protected static final String TRIGGER_PREVIOUS_FIRE_TIME = "previousFireTime";
+    /**
+     * Name of trigger hash property which stores the number of times a trigger has fired, for the triggers that count
+     */
+    protected static final String TRIGGER_TIMES_TRIGGERED = "timesTriggered";
 
     protected final RedisJobStoreSchema redisSchema;
 
@@ -342,6 +347,22 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @throws org.quartz.JobPersistenceException if the unset operation failed
      */
     public abstract boolean unsetTriggerState(final String triggerHashKey, T jedis) throws JobPersistenceException;
+
+    /**
+     * Store the number of times the given trigger has fired, as {@link #storeTrigger} stores it, for a trigger that counts its
+     * firings, such as a simple trigger. A simple trigger's misfire instructions use the count to work out how many repeats it
+     * has left.
+     * @param trigger a trigger that has just fired
+     * @param triggerHashKey the trigger's hash key
+     * @param jedis a thread-safe Redis connection
+     */
+    protected void storeTimesTriggered(final OperableTrigger trigger, final String triggerHashKey, T jedis) {
+        final Map<String, String> triggerMap = mapper.convertValue(trigger, new TypeReference<HashMap<String, String>>() {});
+        final String timesTriggered = triggerMap.get(TRIGGER_TIMES_TRIGGERED);
+        if (timesTriggered != null) {
+            jedis.hset(triggerHashKey, TRIGGER_TIMES_TRIGGERED, timesTriggered);
+        }
+    }
 
     /**
      * Set a trigger state by adding the trigger to the relevant sorted set, using its next fire time as the score.
