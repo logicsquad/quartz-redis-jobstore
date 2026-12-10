@@ -2,7 +2,7 @@ package net.joelinn.quartz;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.quartz.Calendar;
 import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
@@ -19,7 +19,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Joe Linn
@@ -56,12 +56,12 @@ public class StoreCalendarTest extends BaseTest{
         jobStore.storeCalendar(calendarName, calendar, true, false);
     }
 
-    @Test(expected = JobPersistenceException.class)
+    @Test
     public void storeCalendarNoReplace() throws Exception {
         final String calendarName = "weekdayCalendar";
         Calendar calendar = getCalendar();
         jobStore.storeCalendar(calendarName, calendar, false, false);
-        jobStore.storeCalendar(calendarName, calendar, false, false);
+        assertThrows(JobPersistenceException.class, () -> jobStore.storeCalendar(calendarName, calendar, false, false));
     }
 
     @Test
@@ -116,7 +116,7 @@ public class StoreCalendarTest extends BaseTest{
         assertThat(jobStore.retrieveCalendar("calendar1"), nullValue());
     }
 
-    @Test(expected = JobPersistenceException.class)
+    @Test
     public void removeCalendarWithTrigger() throws Exception {
         // store trigger and job
         JobDetail job = getJobDetail();
@@ -124,7 +124,7 @@ public class StoreCalendarTest extends BaseTest{
         CronTriggerImpl trigger1 = getCronTrigger("trigger1", "group1", job.getKey());
         jobStore.storeTrigger(trigger1, false);
 
-        jobStore.removeCalendar(trigger1.getCalendarName());
+        assertThrows(JobPersistenceException.class, () -> jobStore.removeCalendar(trigger1.getCalendarName()));
     }
 
     @Test

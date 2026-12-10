@@ -6,7 +6,7 @@ import net.joelinn.quartz.jobstore.AbstractRedisStorage;
 import net.joelinn.quartz.jobstore.RedisStorage;
 import net.joelinn.quartz.jobstore.RedisTriggerState;
 import org.hamcrest.MatcherAssert;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.quartz.*;
 import org.quartz.impl.calendar.WeeklyCalendar;
 import org.quartz.impl.matchers.GroupMatcher;
@@ -26,7 +26,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -49,8 +49,8 @@ public class StoreTriggerTest extends BaseTest{
         assertThat(triggerMap, hasKey("trigger_class"));
         assertEquals(trigger.getClass().getName(), triggerMap.get("trigger_class"));
 
-        assertTrue("The trigger hash key is not a member of the triggers set.", jedis.sismember(schema.triggersSet(), triggerHashKey));
-        assertTrue("The trigger group set key is not a member of the trigger group set.", jedis.sismember(schema.triggerGroupsSet(), schema.triggerGroupSetKey(trigger.getKey())));
+        assertTrue(jedis.sismember(schema.triggersSet(), triggerHashKey), "The trigger hash key is not a member of the triggers set.");
+        assertTrue(jedis.sismember(schema.triggerGroupsSet(), schema.triggerGroupSetKey(trigger.getKey())), "The trigger group set key is not a member of the trigger group set.");
         assertTrue(jedis.sismember(schema.triggerGroupSetKey(trigger.getKey()), triggerHashKey));
         assertTrue(jedis.sismember(schema.jobTriggersSetKey(trigger.getJobKey()), triggerHashKey));
         String triggerDataMapHashKey = schema.triggerDataMapHashKey(trigger.getKey());
@@ -58,10 +58,10 @@ public class StoreTriggerTest extends BaseTest{
         MatcherAssert.assertThat(jedis.hget(triggerDataMapHashKey, "foo"), equalTo("bar"));
     }
 
-    @Test(expected = JobPersistenceException.class)
+    @Test
     public void storeTriggerNoReplace() throws Exception {
         jobStore.storeTrigger(getCronTrigger(), false);
-        jobStore.storeTrigger(getCronTrigger(), false);
+        assertThrows(JobPersistenceException.class, () -> jobStore.storeTrigger(getCronTrigger(), false));
     }
 
     @Test
@@ -570,7 +570,7 @@ public class StoreTriggerTest extends BaseTest{
         assertThat(jobStore.retrieveJob(job.getKey()), not(nullValue()));
     }
 
-    @Test(expected = JobPersistenceException.class)
+    @Test
     public void replaceTriggerWithDifferentJob() throws Exception {
         // store triggers and job
         JobDetail job = getJobDetail();
@@ -582,6 +582,6 @@ public class StoreTriggerTest extends BaseTest{
 
         CronTriggerImpl newTrigger = getCronTrigger("newTrigger", "group1", JobKey.jobKey("foo", "bar"));
 
-        jobStore.replaceTrigger(trigger1.getKey(), newTrigger);
+        assertThrows(JobPersistenceException.class, () -> jobStore.replaceTrigger(trigger1.getKey(), newTrigger));
     }
 }

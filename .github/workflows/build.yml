@@ -26,12 +26,15 @@ permissions:
 
 jobs:
   build:
-    name: Build on Java ${{ matrix.java }}
+    name: Build on Java ${{ matrix.java }} against ${{ matrix.server }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         java: ['21', '25']
+        # The tests' default server, and the oldest that the store is tested
+        # against
+        server: ['valkey/valkey:9', 'redis:6.0.5']
 
     steps:
       - name: Check out the source code
@@ -46,5 +49,8 @@ jobs:
           java-version: ${{ matrix.java }}
           cache: maven
 
+      # Testcontainers starts the server in the runner's Docker.
       - name: Build and test with Maven
-        run: mvn --batch-mode --no-transfer-progress verify
+        env:
+          REDIS_IMAGE: ${{ matrix.server }}
+        run: mvn --batch-mode --no-transfer-progress verify -Dredis.image="$REDIS_IMAGE"

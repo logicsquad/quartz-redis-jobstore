@@ -3,8 +3,8 @@ package net.joelinn.quartz.mixin;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import net.joelinn.quartz.jobstore.mixin.TriggerMixin;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.quartz.SimpleScheduleBuilder;
 import org.quartz.SimpleTrigger;
 import org.quartz.TriggerBuilder;
@@ -15,7 +15,7 @@ import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Joe Linn
@@ -24,7 +24,7 @@ import static org.junit.Assert.assertEquals;
 public class SimpleTriggerMixinTest {
     protected ObjectMapper mapper;
 
-    @Before
+    @BeforeEach
     public void setUp(){
         mapper = new ObjectMapper();
         mapper.addMixIn(SimpleTrigger.class, TriggerMixin.class);

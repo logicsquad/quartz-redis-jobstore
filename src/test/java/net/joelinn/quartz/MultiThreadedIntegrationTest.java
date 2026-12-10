@@ -1,7 +1,7 @@
 package net.joelinn.quartz;
 
 import net.jodah.concurrentunit.Waiter;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.quartz.CronTrigger;
 import org.quartz.JobDetail;
 import org.quartz.impl.matchers.NameMatcher;

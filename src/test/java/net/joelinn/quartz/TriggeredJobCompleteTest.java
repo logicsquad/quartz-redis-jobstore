@@ -1,7 +1,7 @@
 package net.joelinn.quartz;
 
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.quartz.JobBuilder;
 import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
@@ -11,8 +11,8 @@ import org.quartz.impl.triggers.CronTriggerImpl;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -26,7 +26,7 @@ public class TriggeredJobCompleteTest extends BaseTest{
 
     protected CronTriggerImpl trigger2;
 
-    @Before
+    @BeforeEach
     public void setUp() throws JobPersistenceException {
         // store a job with some triggers
         job = getJobDetail("job1", "jobGroup1");

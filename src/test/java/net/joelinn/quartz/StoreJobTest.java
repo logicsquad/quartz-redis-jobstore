@@ -1,6 +1,6 @@
 package net.joelinn.quartz;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.quartz.*;
 import org.quartz.impl.matchers.GroupMatcher;
 import org.quartz.impl.triggers.CronTriggerImpl;
@@ -13,7 +13,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Joe Linn
@@ -50,10 +50,10 @@ public class StoreJobTest extends BaseTest{
         assertThat(jobData, hasKey("foo"));
     }
 
-    @Test(expected = ObjectAlreadyExistsException.class)
+    @Test
     public void storeJobNoReplace() throws Exception {
         jobStore.storeJob(getJobDetail(), false);
-        jobStore.storeJob(getJobDetail(), false);
+        assertThrows(ObjectAlreadyExistsException.class, () -> jobStore.storeJob(getJobDetail(), false));
     }
 
     @Test

@@ -2,13 +2,11 @@ package net.joelinn.quartz;
 
 import net.jodah.concurrentunit.Waiter;
 import net.joelinn.junit.Retry;
-import net.joelinn.junit.RetryRule;
 import net.joelinn.quartz.jobstore.RedisJobStoreSchema;
 import org.hamcrest.Matchers;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.quartz.*;
 import org.quartz.impl.StdSchedulerFactory;
 import org.quartz.impl.matchers.NameMatcher;
@@ -21,7 +19,7 @@ import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
-import static junit.framework.TestCase.fail;
+import static org.junit.jupiter.api.Assertions.fail;
 import static net.joelinn.quartz.TestUtils.createCronTrigger;
 import static net.joelinn.quartz.TestUtils.createJob;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -37,16 +35,13 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
     private static final String KEY_ID = "id";
 
 
-    @Rule
-    public RetryRule retryRule = new RetryRule();
-
     private Scheduler scheduler2;
     private RedisJobStoreSchema schema;
 
     private static String jobThreadName;
     private static Waiter jobStartWaiter;
 
-    @Before
+    @BeforeEach
     @Override
     public void setUp() throws Exception {
         super.setUp();
@@ -59,7 +54,7 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
     }
 
 
-    @After
+    @AfterEach
     @Override
     public void tearDown() throws Exception {
         scheduler2.shutdown(true);
@@ -76,7 +71,6 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
         return config;
     }
 
-    @Test
     @Retry(5)
     public void testMultipleSchedulers() throws Exception {
         scheduler.setJobFactory(new RedisJobFactory());

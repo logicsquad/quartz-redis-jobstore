@@ -85,6 +85,12 @@ org.quartz.jobStore.lockTimeout = 30000
 org.quartz.jobStore.ssl = <true or false>
 ```
 
+## Building
+The tests run against a server in Docker, which
+[Testcontainers](https://testcontainers.com) starts, so Docker must be
+running. `mvn verify` tests against Valkey 9; another image can be
+named, as in `mvn verify -Dredis.image=redis:6.0.5`.
+
 ## Limitations
 All GroupMatcher comparators have been implemented. 
 Aside from that, the same limitations outlined in [redis-quartz's readme](https://github.com/RedisLabs/redis-quartz#limitations) apply.
