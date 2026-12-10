@@ -34,7 +34,9 @@ This project was inspired by [redis-quartz](https://github.com/RedisLabs/redis-q
 ## Requirements
 * Java 21 or higher
 * Quartz 2.5.2 or higher
-* Redis 2.6.12 or higher (3.0 or higher for Redis cluster)
+* Redis 6.0 or higher, or Valkey. The tests run against Redis 6.0.5 and
+  Valkey 9. Sentinel and cluster support is kept from 1.2.0, but isn't
+  tested.
 
 ## Installation
 Maven dependency:

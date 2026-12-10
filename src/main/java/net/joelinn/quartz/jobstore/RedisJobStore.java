@@ -2,7 +2,6 @@ package net.joelinn.quartz.jobstore;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import net.joelinn.quartz.jobstore.jedis.JedisClusterCommandsWrapper;
 import net.joelinn.quartz.jobstore.mixin.CronTriggerMixin;
 import net.joelinn.quartz.jobstore.mixin.HolidayCalendarMixin;
 import net.joelinn.quartz.jobstore.mixin.JobDetailMixin;
@@ -35,7 +34,11 @@ public class RedisJobStore implements JobStore {
 
     private Pool<Jedis> jedisPool;
 
-    private JedisClusterCommandsWrapper jedisCluster;
+    // jedis deprecates JedisCluster, JedisPool, JedisSentinelPool and JedisPoolConfig in favour of RedisClient and
+    // its kin, which borrow a connection for each command and negotiate RESP3. 2.0 keeps 1.2.0's clients and so its
+    // behaviour, and those that use them say so; the move is for 2.1.
+    @SuppressWarnings("deprecation")
+    private JedisCluster jedisCluster;
 
     /**
      * Redis lock timeout in milliseconds
@@ -129,7 +132,8 @@ public class RedisJobStore implements JobStore {
     }
 
 
-    public RedisJobStore setJedisCluster(JedisClusterCommandsWrapper jedisCluster) {
+    @SuppressWarnings("deprecation")
+    public RedisJobStore setJedisCluster(JedisCluster jedisCluster) {
         this.jedisCluster = jedisCluster;
         return this;
     }
@@ -152,6 +156,7 @@ public class RedisJobStore implements JobStore {
      * @param signaler schedule signaler object
      */
     @Override
+    @SuppressWarnings("deprecation")
     public void initialize(ClassLoadHelper loadHelper, SchedulerSignaler signaler) throws SchedulerConfigException {
         final RedisJobStoreSchema redisSchema = new RedisJobStoreSchema(keyPrefix, keyDelimiter);
 
@@ -168,8 +173,7 @@ public class RedisJobStore implements JobStore {
 
         if (redisCluster && jedisCluster == null) {
             Set<HostAndPort> nodes = buildNodesSetFromHost();
-            JedisPoolConfig jedisPoolConfig = new JedisPoolConfig();
-            jedisCluster = new JedisClusterCommandsWrapper(new JedisCluster(nodes, this.conTimeout, this.soTimeout, this.conRetries, this.password,jedisPoolConfig));
+            jedisCluster = new JedisCluster(nodes, this.conTimeout, this.soTimeout, this.conRetries, this.password, new ConnectionPoolConfig());
             storage = new RedisClusterStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
         } else if (jedisPool == null) {
             JedisPoolConfig jedisPoolConfig = new JedisPoolConfig();
