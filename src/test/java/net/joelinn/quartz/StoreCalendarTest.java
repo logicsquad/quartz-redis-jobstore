@@ -1,8 +1,24 @@
+/**
+ * Copyright (C) 2014 Joe Linn
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+// Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.quartz.Calendar;
 import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
@@ -19,7 +35,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Joe Linn
@@ -56,12 +72,12 @@ public class StoreCalendarTest extends BaseTest{
         jobStore.storeCalendar(calendarName, calendar, true, false);
     }
 
-    @Test(expected = JobPersistenceException.class)
+    @Test
     public void storeCalendarNoReplace() throws Exception {
         final String calendarName = "weekdayCalendar";
         Calendar calendar = getCalendar();
         jobStore.storeCalendar(calendarName, calendar, false, false);
-        jobStore.storeCalendar(calendarName, calendar, false, false);
+        assertThrows(JobPersistenceException.class, () -> jobStore.storeCalendar(calendarName, calendar, false, false));
     }
 
     @Test
@@ -116,7 +132,7 @@ public class StoreCalendarTest extends BaseTest{
         assertThat(jobStore.retrieveCalendar("calendar1"), nullValue());
     }
 
-    @Test(expected = JobPersistenceException.class)
+    @Test
     public void removeCalendarWithTrigger() throws Exception {
         // store trigger and job
         JobDetail job = getJobDetail();
@@ -124,7 +140,7 @@ public class StoreCalendarTest extends BaseTest{
         CronTriggerImpl trigger1 = getCronTrigger("trigger1", "group1", job.getKey());
         jobStore.storeTrigger(trigger1, false);
 
-        jobStore.removeCalendar(trigger1.getCalendarName());
+        assertThrows(JobPersistenceException.class, () -> jobStore.removeCalendar(trigger1.getCalendarName()));
     }
 
     @Test

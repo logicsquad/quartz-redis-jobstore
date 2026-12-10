@@ -1,3 +1,19 @@
+/**
+ * Copyright (C) 2014 Joe Linn
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+// Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz.jobstore;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -168,10 +184,10 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         }
 
         Pipeline pipe = jedis.pipelined();
-        pipe.hmset(jobHashKey, (Map<String, String>) mapper.convertValue(jobDetail, new TypeReference<HashMap<String, String>>() {}));
+        pipe.hset(jobHashKey, (Map<String, String>) mapper.convertValue(jobDetail, new TypeReference<HashMap<String, String>>() {}));
         pipe.del(jobDataMapHashKey);
         if(jobDetail.getJobDataMap() != null && !jobDetail.getJobDataMap().isEmpty()){
-            pipe.hmset(jobDataMapHashKey, getStringDataMap(jobDetail.getJobDataMap()));
+            pipe.hset(jobDataMapHashKey, getStringDataMap(jobDetail.getJobDataMap()));
         }
 
         pipe.sadd(redisSchema.jobsSet(), jobHashKey);
@@ -206,7 +222,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         triggerMap.put(TRIGGER_CLASS, trigger.getClass().getName());
 
         Pipeline pipe = jedis.pipelined();
-        pipe.hmset(triggerHashKey, triggerMap);
+        pipe.hset(triggerHashKey, triggerMap);
         pipe.sadd(redisSchema.triggersSet(), triggerHashKey);
         pipe.sadd(redisSchema.triggerGroupsSet(), triggerGroupSetKey);
         pipe.sadd(triggerGroupSetKey, triggerHashKey);
@@ -217,7 +233,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         }
         if (trigger.getJobDataMap() != null && !trigger.getJobDataMap().isEmpty()) {
             final String triggerDataMapHashKey = redisSchema.triggerDataMapHashKey(trigger.getKey());
-            pipe.hmset(triggerDataMapHashKey, getStringDataMap(trigger.getJobDataMap()));
+            pipe.hset(triggerDataMapHashKey, getStringDataMap(trigger.getJobDataMap()));
         }
         pipe.sync();
 
@@ -297,7 +313,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         }
 
         Pipeline pipe = jedis.pipelined();
-        pipe.hmset(calendarHashKey, calendarMap);
+        pipe.hset(calendarHashKey, calendarMap);
         pipe.sadd(redisSchema.calendarsSet(), calendarHashKey);
         pipe.sync();
 
@@ -784,7 +800,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
                 pipe = jedis.pipelined();
                 pipe.del(jobDataMapHashKey);
                 if (jobDataMap != null && !jobDataMap.isEmpty()) {
-                    pipe.hmset(jobDataMapHashKey, getStringDataMap(jobDataMap));
+                    pipe.hset(jobDataMapHashKey, getStringDataMap(jobDataMap));
                 }
                 pipe.syncAndReturnAll();
             }

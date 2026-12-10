@@ -1,33 +1,45 @@
+/**
+ * Copyright (C) 2014 Joe Linn
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+// Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz;
 
 import net.joelinn.quartz.jobstore.RedisJobStore;
 import net.joelinn.quartz.jobstore.RedisJobStoreSchema;
-import org.junit.After;
-import org.junit.Before;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.quartz.Calendar;
 import org.quartz.*;
 import org.quartz.impl.StdSchedulerFactory;
 import org.quartz.impl.calendar.WeeklyCalendar;
 import org.quartz.impl.triggers.CronTriggerImpl;
 import org.quartz.spi.SchedulerSignaler;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
 import redis.clients.jedis.Protocol;
 import redis.clients.jedis.util.Pool;
-import redis.embedded.RedisServer;
 
 import java.io.IOException;
 import java.util.*;
 
-import static net.joelinn.quartz.TestUtils.getPort;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -35,10 +47,6 @@ import static org.mockito.Mockito.mock;
  * 7/15/2014
  */
 public abstract class BaseTest {
-    private static final Logger logger = LoggerFactory.getLogger(BaseTest.class);
-
-    protected RedisServer redisServer;
-
     protected Pool<Jedis> jedisPool;
 
     protected RedisJobStore jobStore;
@@ -51,16 +59,13 @@ public abstract class BaseTest {
 
     protected int port;
 
-    protected String host = "localhost";
+    protected String host;
 
-    @Before
+    @BeforeEach
     public void setUpRedis() throws IOException, SchedulerConfigException {
-        port = getPort();
-        logger.debug("Attempting to start embedded Redis server on port " + port);
-        redisServer = RedisServer.builder()
-                .port(port)
-                .build();
-        redisServer.start();
+        host = TestRedisServer.host();
+        port = TestRedisServer.port();
+        TestRedisServer.flushAll();
         final short database = 1;
         JedisPoolConfig jedisPoolConfig = new JedisPoolConfig();
         jedisPoolConfig.setTestOnBorrow(true);
@@ -81,11 +86,12 @@ public abstract class BaseTest {
     }
 
 
-    @After
+    @AfterEach
     public void tearDownRedis() throws InterruptedException {
         jedis.close();
         jedisPool.destroy();
-        redisServer.stop();
+        // The server outlives the test, so the store's own pool is closed too
+        jobStore.shutdown();
     }
 
     protected JobDetail getJobDetail(){

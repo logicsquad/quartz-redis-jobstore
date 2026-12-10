@@ -1,8 +1,23 @@
+/**
+ * Copyright (C) 2014 Joe Linn
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+// Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz.jobstore;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import net.joelinn.quartz.jobstore.jedis.JedisClusterCommandsWrapper;
 import net.joelinn.quartz.jobstore.mixin.CronTriggerMixin;
 import net.joelinn.quartz.jobstore.mixin.HolidayCalendarMixin;
 import net.joelinn.quartz.jobstore.mixin.JobDetailMixin;
@@ -16,6 +31,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.*;
 import redis.clients.jedis.commands.JedisCommands;
+import redis.clients.jedis.exceptions.JedisException;
 import redis.clients.jedis.util.Pool;
 
 import java.util.*;
@@ -28,9 +44,18 @@ import java.util.*;
 public class RedisJobStore implements JobStore {
     private static final Logger logger = LoggerFactory.getLogger(RedisJobStore.class);
 
+    /**
+     * Delay in milliseconds before trying again to acquire triggers
+     */
+    private static final long ACQUIRE_RETRY_DELAY = 15_000L;
+
     private Pool<Jedis> jedisPool;
 
-    private JedisClusterCommandsWrapper jedisCluster;
+    // jedis deprecates JedisCluster, JedisPool, JedisSentinelPool and JedisPoolConfig in favour of RedisClient and
+    // its kin, which borrow a connection for each command and negotiate RESP3. 2.0 keeps 1.2.0's clients and so its
+    // behaviour, and those that use them say so; the move is for 2.1.
+    @SuppressWarnings("deprecation")
+    private JedisCluster jedisCluster;
 
     /**
      * Redis lock timeout in milliseconds
@@ -92,7 +117,7 @@ public class RedisJobStore implements JobStore {
     protected AbstractRedisStorage storage;
 
     /**
-     * socket connection timeout in ms
+     * Connection timeout in milliseconds, in every mode
      */
     protected int conTimeout = 3000;
 
@@ -102,9 +127,14 @@ public class RedisJobStore implements JobStore {
     protected int conRetries = 5;
 
     /**
-     * socket timeout in ms
+     * Socket timeout in milliseconds, in every mode
      */
     protected int soTimeout = 3000;
+
+    /**
+     * Largest number of connections in the pool (in cluster mode, in each node's pool); 8 is commons-pool2's default
+     */
+    protected int maxTotal = 8;
 
     /**
      * ssl flag
@@ -124,7 +154,8 @@ public class RedisJobStore implements JobStore {
     }
 
 
-    public RedisJobStore setJedisCluster(JedisClusterCommandsWrapper jedisCluster) {
+    @SuppressWarnings("deprecation")
+    public RedisJobStore setJedisCluster(JedisCluster jedisCluster) {
         this.jedisCluster = jedisCluster;
         return this;
     }
@@ -147,6 +178,7 @@ public class RedisJobStore implements JobStore {
      * @param signaler schedule signaler object
      */
     @Override
+    @SuppressWarnings("deprecation")
     public void initialize(ClassLoadHelper loadHelper, SchedulerSignaler signaler) throws SchedulerConfigException {
         final RedisJobStoreSchema redisSchema = new RedisJobStoreSchema(keyPrefix, keyDelimiter);
 
@@ -163,12 +195,14 @@ public class RedisJobStore implements JobStore {
 
         if (redisCluster && jedisCluster == null) {
             Set<HostAndPort> nodes = buildNodesSetFromHost();
-            JedisPoolConfig jedisPoolConfig = new JedisPoolConfig();
-            jedisCluster = new JedisClusterCommandsWrapper(new JedisCluster(nodes, this.conTimeout, this.soTimeout, this.conRetries, this.password,jedisPoolConfig));
+            ConnectionPoolConfig poolConfig = new ConnectionPoolConfig();
+            poolConfig.setMaxTotal(maxTotal);
+            jedisCluster = new JedisCluster(nodes, this.conTimeout, this.soTimeout, this.conRetries, this.password, poolConfig);
             storage = new RedisClusterStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
         } else if (jedisPool == null) {
             JedisPoolConfig jedisPoolConfig = new JedisPoolConfig();
             jedisPoolConfig.setTestOnBorrow(true);
+            jedisPoolConfig.setMaxTotal(maxTotal);
             if (redisSentinel) {
                 Set<HostAndPort> nodes = buildNodesSetFromHost();
                 Set<String> nodesAsStrings = new HashSet<>();
@@ -178,12 +212,12 @@ public class RedisJobStore implements JobStore {
                 if (logger.isDebugEnabled()) {
                     logger.debug("Instantiating JedisSentinelPool using master " + masterGroupName + " and hosts " + host);
                 }
-                jedisPool = new JedisSentinelPool(masterGroupName, nodesAsStrings, jedisPoolConfig, Protocol.DEFAULT_TIMEOUT, password, database);
+                jedisPool = new JedisSentinelPool(masterGroupName, nodesAsStrings, jedisPoolConfig, conTimeout, soTimeout, password, database);
             } else {
                 if (logger.isDebugEnabled()) {
                     logger.debug("Instantiating JedisPool using host " + host + " and port " + port);
                 }
-                jedisPool = new JedisPool(jedisPoolConfig, host, port, Protocol.DEFAULT_TIMEOUT, password, database, ssl);
+                jedisPool = new JedisPool(jedisPoolConfig, host, port, conTimeout, soTimeout, password, database, null, ssl);
             }
             storage = new RedisStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
         }
@@ -383,6 +417,35 @@ public class RedisJobStore implements JobStore {
                 }
             }
         }, "Could not retrieve job.");
+    }
+
+    /**
+     * Retrieve the jobs in the groups that the given matcher matches, in no particular order.
+     *
+     * @param matcher the matcher with which to compare job groups
+     * @return the matching jobs, or an empty list if there are none
+     * @throws JobPersistenceException if a job can't be read
+     */
+    @Override
+    public List<JobDetail> getJobDetails(final GroupMatcher<JobKey> matcher) throws JobPersistenceException {
+        return doWithLock(new LockCallback<List<JobDetail>>() {
+            @Override
+            public List<JobDetail> doWithLock(JedisCommands jedis) throws JobPersistenceException {
+                final Set<JobKey> jobKeys = storage.getJobKeys(matcher, jedis);
+                List<JobDetail> jobs = new ArrayList<>(jobKeys.size());
+                for (JobKey jobKey : jobKeys) {
+                    try {
+                        final JobDetail job = storage.retrieveJob(jobKey, jedis);
+                        if (job != null) {
+                            jobs.add(job);
+                        }
+                    } catch (ClassNotFoundException e) {
+                        throw new JobPersistenceException("Error retrieving job: " + e.getMessage(), e);
+                    }
+                }
+                return jobs;
+            }
+        }, "Could not retrieve jobs.");
     }
 
     /**
@@ -785,6 +848,36 @@ public class RedisJobStore implements JobStore {
     }
 
     /**
+     * Get the triggers of the jobs in the groups that the job matcher matches, which are in groups that the trigger
+     * matcher matches. Quartz's {@code getTriggersByJobGroup()} and {@code getTriggersByTriggerGroup()} call this with
+     * one of the two matchers matching any group.
+     *
+     * @param jobMatcher the matcher with which to compare job groups
+     * @param triggerMatcher the matcher with which to compare trigger groups
+     * @return the matching triggers, or an empty list if there are none
+     * @throws JobPersistenceException if a trigger can't be read
+     */
+    @Override
+    public List<OperableTrigger> getTriggersByJobAndTriggerGroup(final GroupMatcher<JobKey> jobMatcher, final GroupMatcher<TriggerKey> triggerMatcher) throws JobPersistenceException {
+        return doWithLock(new LockCallback<List<OperableTrigger>>() {
+            @Override
+            public List<OperableTrigger> doWithLock(JedisCommands jedis) throws JobPersistenceException {
+                final Set<JobKey> jobKeys = storage.getJobKeys(jobMatcher, jedis);
+                List<OperableTrigger> triggers = new ArrayList<>();
+                for (JobKey jobKey : jobKeys) {
+                    final List<OperableTrigger> jobTriggers = storage.getTriggersForJob(jobKey, jedis);
+                    for (OperableTrigger trigger : jobTriggers) {
+                        if (triggerMatcher.isMatch(trigger.getKey())) {
+                            triggers.add(trigger);
+                        }
+                    }
+                }
+                return triggers;
+            }
+        }, "Could not retrieve triggers.");
+    }
+
+    /**
      * Get the current state of the identified <code>{@link org.quartz.Trigger}</code>.
      *
      * @param triggerKey the key of the trigger for which to retrieve state
@@ -1132,6 +1225,37 @@ public class RedisJobStore implements JobStore {
 
 
     /**
+     * Reset a trigger that is in the error state, as Quartz does when asked to through
+     * {@link Scheduler#resetTriggerFromErrorState(TriggerKey)}.
+     *
+     * @param triggerKey the key of the trigger to reset
+     * @throws JobPersistenceException if the trigger's state can't be read or set
+     */
+    @Override
+    public void resetTriggerFromErrorState(final TriggerKey triggerKey) throws JobPersistenceException {
+        doWithLock(new LockCallbackWithoutResult() {
+            @Override
+            public Void doWithLock(JedisCommands jedis) throws JobPersistenceException {
+                storage.resetTriggerFromErrorState(triggerKey, jedis);
+                return null;
+            }
+        }, "Could not reset trigger from error state.");
+    }
+
+    /**
+     * Return how long the scheduler waits before it tries again to acquire triggers, after failing twice or more in a
+     * row: 15,000 ms, which is the default that Quartz's {@code JobStoreSupport} gives itself.
+     *
+     * @param failureCount the number of failures so far
+     * @return the delay in milliseconds
+     */
+    @Override
+    public long getAcquireRetryDelay(int failureCount) {
+        return ACQUIRE_RETRY_DELAY;
+    }
+
+
+    /**
      * Perform Redis operations while possessing lock
      * @param callback operation(s) to be performed during lock
      * @param <T> return type
@@ -1152,32 +1276,48 @@ public class RedisJobStore implements JobStore {
      * @throws JobPersistenceException
      */
     protected <T> T doWithLock(LockCallback<T> callback, String errorMessage) throws JobPersistenceException {
-        JedisCommands jedis = null;
+        if (errorMessage == null || errorMessage.isEmpty()) {
+            errorMessage = "Job storage error.";
+        }
+        // jedis's exceptions are unchecked, and Quartz's callers catch only a JobPersistenceException, so a Redis that
+        // can't be reached, or is lost, must end as one, whether at the connection, in the work or at the unlock.
+        final JedisCommands jedis;
         try {
             jedis = getResource();
-            try {
-                storage.waitForLock(jedis);
-                return callback.doWithLock(jedis);
-            } catch (ObjectAlreadyExistsException e) {
-                throw e;
-            } catch (Exception e) {
-                if (errorMessage == null || errorMessage.isEmpty()) {
-                    errorMessage = "Job storage error.";
-                }
-                throw new JobPersistenceException(errorMessage, e);
-            } finally {
-                storage.unlock(jedis);
-            }
+        } catch (JedisException e) {
+            throw new JobPersistenceException(errorMessage, e);
+        }
+        JobPersistenceException failure = null;
+        try {
+            storage.waitForLock(jedis);
+            return callback.doWithLock(jedis);
+        } catch (ObjectAlreadyExistsException e) {
+            failure = e;
+            throw e;
+        } catch (Exception e) {
+            failure = new JobPersistenceException(errorMessage, e);
+            throw failure;
         } finally {
-            if (jedis != null && jedis instanceof Jedis) {
-                // only close if we're not using a JedisCluster instance
-                ((Jedis) jedis).close();
+            try {
+                storage.unlock(jedis);
+            } catch (JedisException e) {
+                // The work's own failure, if any, is the one to report
+                if (failure != null) {
+                    failure.addSuppressed(e);
+                } else {
+                    throw new JobPersistenceException(errorMessage, e);
+                }
+            } finally {
+                if (jedis instanceof Jedis) {
+                    // only close if we're not using a JedisCluster instance
+                    ((Jedis) jedis).close();
+                }
             }
         }
     }
 
 
-    private JedisCommands getResource() throws JobPersistenceException {
+    private JedisCommands getResource() {
         if (jedisCluster != null) {
             return jedisCluster;
         } else {
@@ -1226,6 +1366,33 @@ public class RedisJobStore implements JobStore {
 
     public void setSsl(String ssl){
         setSsl(Boolean.valueOf(ssl));
+    }
+
+    /**
+     * Sets how long to wait for a connection to Redis, in every mode.
+     *
+     * @param conTimeout the timeout in milliseconds (3,000 unless set)
+     */
+    public void setConTimeout(int conTimeout) {
+        this.conTimeout = conTimeout;
+    }
+
+    /**
+     * Sets how long to wait for a reply from Redis, in every mode.
+     *
+     * @param soTimeout the timeout in milliseconds (3,000 unless set)
+     */
+    public void setSoTimeout(int soTimeout) {
+        this.soTimeout = soTimeout;
+    }
+
+    /**
+     * Sets the largest number of connections that the pool holds. In cluster mode, each node has a pool this size.
+     *
+     * @param maxTotal the largest number of connections (8 unless set)
+     */
+    public void setMaxTotal(int maxTotal) {
+        this.maxTotal = maxTotal;
     }
 
     public void setKeyPrefix(String keyPrefix) {

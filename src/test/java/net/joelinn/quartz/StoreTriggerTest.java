@@ -1,3 +1,19 @@
+/**
+ * Copyright (C) 2014 Joe Linn
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+// Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -6,7 +22,7 @@ import net.joelinn.quartz.jobstore.AbstractRedisStorage;
 import net.joelinn.quartz.jobstore.RedisStorage;
 import net.joelinn.quartz.jobstore.RedisTriggerState;
 import org.hamcrest.MatcherAssert;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.quartz.*;
 import org.quartz.impl.calendar.WeeklyCalendar;
 import org.quartz.impl.matchers.GroupMatcher;
@@ -26,7 +42,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -49,8 +65,8 @@ public class StoreTriggerTest extends BaseTest{
         assertThat(triggerMap, hasKey("trigger_class"));
         assertEquals(trigger.getClass().getName(), triggerMap.get("trigger_class"));
 
-        assertTrue("The trigger hash key is not a member of the triggers set.", jedis.sismember(schema.triggersSet(), triggerHashKey));
-        assertTrue("The trigger group set key is not a member of the trigger group set.", jedis.sismember(schema.triggerGroupsSet(), schema.triggerGroupSetKey(trigger.getKey())));
+        assertTrue(jedis.sismember(schema.triggersSet(), triggerHashKey), "The trigger hash key is not a member of the triggers set.");
+        assertTrue(jedis.sismember(schema.triggerGroupsSet(), schema.triggerGroupSetKey(trigger.getKey())), "The trigger group set key is not a member of the trigger group set.");
         assertTrue(jedis.sismember(schema.triggerGroupSetKey(trigger.getKey()), triggerHashKey));
         assertTrue(jedis.sismember(schema.jobTriggersSetKey(trigger.getJobKey()), triggerHashKey));
         String triggerDataMapHashKey = schema.triggerDataMapHashKey(trigger.getKey());
@@ -58,10 +74,10 @@ public class StoreTriggerTest extends BaseTest{
         MatcherAssert.assertThat(jedis.hget(triggerDataMapHashKey, "foo"), equalTo("bar"));
     }
 
-    @Test(expected = JobPersistenceException.class)
+    @Test
     public void storeTriggerNoReplace() throws Exception {
         jobStore.storeTrigger(getCronTrigger(), false);
-        jobStore.storeTrigger(getCronTrigger(), false);
+        assertThrows(JobPersistenceException.class, () -> jobStore.storeTrigger(getCronTrigger(), false));
     }
 
     @Test
@@ -496,7 +512,7 @@ public class StoreTriggerTest extends BaseTest{
             for (Trigger trigger : jobDetailSetEntry.getValue()) {
                 assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger.getKey()));
                 String triggerHashKey = schema.triggerHashKey(trigger.getKey());
-                if (jobDetailSetEntry.getKey().isConcurrentExectionDisallowed()) {
+                if (jobDetailSetEntry.getKey().isConcurrentExecutionDisallowed()) {
                     if (jedis.zscore(schema.triggerStateKey(RedisTriggerState.ACQUIRED), triggerHashKey) != null) {
                         assertThat("acquired trigger should be locked", jedis.get(schema.triggerLockKey(schema.triggerKey(triggerHashKey))), notNullValue());
                         lockedTriggers++;
@@ -570,7 +586,7 @@ public class StoreTriggerTest extends BaseTest{
         assertThat(jobStore.retrieveJob(job.getKey()), not(nullValue()));
     }
 
-    @Test(expected = JobPersistenceException.class)
+    @Test
     public void replaceTriggerWithDifferentJob() throws Exception {
         // store triggers and job
         JobDetail job = getJobDetail();
@@ -582,6 +598,69 @@ public class StoreTriggerTest extends BaseTest{
 
         CronTriggerImpl newTrigger = getCronTrigger("newTrigger", "group1", JobKey.jobKey("foo", "bar"));
 
-        jobStore.replaceTrigger(trigger1.getKey(), newTrigger);
+        assertThrows(JobPersistenceException.class, () -> jobStore.replaceTrigger(trigger1.getKey(), newTrigger));
+    }
+
+    @Test
+    public void getTriggersByJobAndTriggerGroup() throws Exception {
+        JobDetail job1 = getJobDetail("job1", "jobGroup1");
+        JobDetail job2 = getJobDetail("job2", "jobGroup2");
+        storeJobAndTriggers(job1, getCronTrigger("trigger1", "triggerGroup1", job1.getKey()),
+                getCronTrigger("trigger2", "triggerGroup2", job1.getKey()));
+        storeJobAndTriggers(job2, getCronTrigger("trigger3", "triggerGroup1", job2.getKey()));
+
+        assertThat(triggerKeys(jobStore.getTriggersByJobAndTriggerGroup(GroupMatcher.jobGroupEquals("jobGroup1"),
+                        GroupMatcher.triggerGroupEquals("triggerGroup1"))),
+                containsInAnyOrder(TriggerKey.triggerKey("trigger1", "triggerGroup1")));
+        assertThat(triggerKeys(jobStore.getTriggersByJobGroup(GroupMatcher.jobGroupEquals("jobGroup1"))),
+                containsInAnyOrder(TriggerKey.triggerKey("trigger1", "triggerGroup1"), TriggerKey.triggerKey("trigger2", "triggerGroup2")));
+        assertThat(triggerKeys(jobStore.getTriggersByTriggerGroup(GroupMatcher.triggerGroupEquals("triggerGroup1"))),
+                containsInAnyOrder(TriggerKey.triggerKey("trigger1", "triggerGroup1"), TriggerKey.triggerKey("trigger3", "triggerGroup1")));
+        assertThat(jobStore.getTriggersByJobAndTriggerGroup(GroupMatcher.jobGroupEquals("jobGroup2"),
+                GroupMatcher.triggerGroupEquals("triggerGroup2")), hasSize(0));
+    }
+
+    @Test
+    public void resetTriggerFromErrorState() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "group1", job.getKey());
+        storeJobAndTriggers(job, trigger);
+        jobStore.triggeredJobComplete(trigger, job, Trigger.CompletedExecutionInstruction.SET_TRIGGER_ERROR);
+        assertEquals(Trigger.TriggerState.ERROR, jobStore.getTriggerState(trigger.getKey()));
+
+        jobStore.resetTriggerFromErrorState(trigger.getKey());
+
+        assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    @Test
+    public void resetTriggerFromErrorStateInPausedGroup() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "group1", job.getKey());
+        storeJobAndTriggers(job, trigger);
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("group1"));
+        jobStore.triggeredJobComplete(trigger, job, Trigger.CompletedExecutionInstruction.SET_TRIGGER_ERROR);
+        assertEquals(Trigger.TriggerState.ERROR, jobStore.getTriggerState(trigger.getKey()));
+
+        jobStore.resetTriggerFromErrorState(trigger.getKey());
+
+        assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    @Test
+    public void resetTriggerFromErrorStateLeavesOtherStates() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "group1", job.getKey());
+        storeJobAndTriggers(job, trigger);
+        jobStore.pauseTrigger(trigger.getKey());
+
+        jobStore.resetTriggerFromErrorState(trigger.getKey());
+        jobStore.resetTriggerFromErrorState(TriggerKey.triggerKey("noSuchTrigger", "group1"));
+
+        assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    private static List<TriggerKey> triggerKeys(List<OperableTrigger> triggers) {
+        return triggers.stream().map(Trigger::getKey).toList();
     }
 }

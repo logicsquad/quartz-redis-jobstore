@@ -1,0 +1,119 @@
+{
+  "calendar:goldenCalendar" : {
+    "type" : "hash",
+    "value" : {
+      "calendar_class" : "org.quartz.impl.calendar.HolidayCalendar",
+      "calendar_json" : "{\"description\":\"Public holidays\",\"timeZone\":\"Australia/Adelaide\",\"dates\":[1800883800000,1804426200000]}"
+    }
+  },
+  "calendar_triggers:goldenCalendar" : {
+    "type" : "set",
+    "value" : [ "trigger:goldenTriggerGroup:goldenCronTrigger" ]
+  },
+  "calendars" : {
+    "type" : "set",
+    "value" : [ "calendar:goldenCalendar" ]
+  },
+  "job:goldenJobGroup:goldenJob" : {
+    "type" : "hash",
+    "value" : {
+      "description" : "A job that 1.2.0 stored",
+      "durable" : "true",
+      "group" : "goldenJobGroup",
+      "jobClass" : "net.joelinn.quartz.TestJob",
+      "name" : "goldenJob"
+    }
+  },
+  "job_data_map:goldenJobGroup:goldenJob" : {
+    "type" : "hash",
+    "value" : {
+      "colour" : "blue",
+      "timeout" : "42"
+    }
+  },
+  "job_group:goldenJobGroup" : {
+    "type" : "set",
+    "value" : [ "job:goldenJobGroup:goldenJob" ]
+  },
+  "job_groups" : {
+    "type" : "set",
+    "value" : [ "job_group:goldenJobGroup" ]
+  },
+  "job_triggers:goldenJobGroup:goldenJob" : {
+    "type" : "set",
+    "value" : [ "trigger:goldenTriggerGroup:goldenCronTrigger", "trigger:goldenTriggerGroup:goldenSimpleTrigger" ]
+  },
+  "jobs" : {
+    "type" : "set",
+    "value" : [ "job:goldenJobGroup:goldenJob" ]
+  },
+  "trigger:goldenTriggerGroup:goldenCronTrigger" : {
+    "type" : "hash",
+    "value" : {
+      "calendarName" : "goldenCalendar",
+      "cronExpression" : "0 15 10 ? * MON-FRI",
+      "description" : "Weekday mornings",
+      "endTime" : "1830211200000",
+      "group" : "goldenTriggerGroup",
+      "jobGroup" : "goldenJobGroup",
+      "jobName" : "goldenJob",
+      "misfireInstruction" : "2",
+      "name" : "goldenCronTrigger",
+      "nextFireTime" : "1799106300000",
+      "priority" : "7",
+      "startTime" : "1799020800000",
+      "timeZone" : "Australia/Adelaide",
+      "trigger_class" : "org.quartz.impl.triggers.CronTriggerImpl"
+    }
+  },
+  "trigger:goldenTriggerGroup:goldenSimpleTrigger" : {
+    "type" : "hash",
+    "value" : {
+      "description" : "Every half hour, eleven times",
+      "endTime" : "1830211200000",
+      "group" : "goldenTriggerGroup",
+      "jobGroup" : "goldenJobGroup",
+      "jobName" : "goldenJob",
+      "misfireInstruction" : "4",
+      "name" : "goldenSimpleTrigger",
+      "nextFireTime" : "1799020800000",
+      "priority" : "5",
+      "repeatCount" : "10",
+      "repeatInterval" : "1800000",
+      "startTime" : "1799020800000",
+      "timesTriggered" : "0",
+      "trigger_class" : "org.quartz.impl.triggers.SimpleTriggerImpl"
+    }
+  },
+  "trigger_data_map:goldenTriggerGroup:goldenCronTrigger" : {
+    "type" : "hash",
+    "value" : {
+      "source" : "cron"
+    }
+  },
+  "trigger_data_map:goldenTriggerGroup:goldenSimpleTrigger" : {
+    "type" : "hash",
+    "value" : {
+      "source" : "simple"
+    }
+  },
+  "trigger_group:goldenTriggerGroup" : {
+    "type" : "set",
+    "value" : [ "trigger:goldenTriggerGroup:goldenCronTrigger", "trigger:goldenTriggerGroup:goldenSimpleTrigger" ]
+  },
+  "trigger_groups" : {
+    "type" : "set",
+    "value" : [ "trigger_group:goldenTriggerGroup" ]
+  },
+  "triggers" : {
+    "type" : "set",
+    "value" : [ "trigger:goldenTriggerGroup:goldenCronTrigger", "trigger:goldenTriggerGroup:goldenSimpleTrigger" ]
+  },
+  "waiting_triggers" : {
+    "type" : "zset",
+    "value" : {
+      "trigger:goldenTriggerGroup:goldenCronTrigger" : 1799106300000,
+      "trigger:goldenTriggerGroup:goldenSimpleTrigger" : 1799020800000
+    }
+  }
+}

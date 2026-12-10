@@ -1,10 +1,25 @@
+/**
+ * Copyright (C) 2014 Joe Linn
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+// Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz;
 
-import com.google.common.base.Strings;
 import net.jodah.concurrentunit.Waiter;
 import net.joelinn.quartz.jobstore.RedisJobStore;
-import org.junit.After;
-import org.junit.Before;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.quartz.*;
 import org.quartz.impl.StdSchedulerFactory;
 import org.quartz.simpl.PropertySettingJobFactory;
@@ -13,12 +28,9 @@ import org.slf4j.LoggerFactory;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.util.Pool;
-import redis.embedded.RedisServer;
 
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import static net.joelinn.quartz.TestUtils.getPort;
 
 /**
  * @author Joe Linn
@@ -27,21 +39,17 @@ import static net.joelinn.quartz.TestUtils.getPort;
 public abstract class BaseIntegrationTest {
     private static final Logger log = LoggerFactory.getLogger(BaseIntegrationTest.class);
 
-    protected RedisServer redisServer;
     protected Scheduler scheduler;
     protected Pool<Jedis> jedisPool;
 
     protected int port;
-    protected static final String HOST = "localhost";
+    protected static final String HOST = TestRedisServer.host();
 
 
-    @Before
+    @BeforeEach
     public void setUp() throws Exception {
-        port = getPort();
-        redisServer = RedisServer.builder()
-                .port(port)
-                .build();
-        redisServer.start();
+        port = TestRedisServer.port();
+        TestRedisServer.flushAll();
 
         jedisPool = new JedisPool(HOST, port);
 
@@ -58,18 +66,16 @@ public abstract class BaseIntegrationTest {
         config.setProperty("org.quartz.jobStore.port", String.valueOf(port));
         config.setProperty("org.quartz.threadPool.threadCount", "1");
         config.setProperty("org.quartz.jobStore.misfireThreshold", "500");
-        config.setProperty(StdSchedulerFactory.PROP_SCHED_SKIP_UPDATE_CHECK, "true");
         return config;
     }
 
 
-    @After
+    @AfterEach
     public void tearDown() throws Exception {
         scheduler.shutdown(true);
         if (jedisPool != null) {
             jedisPool.close();
         }
-        redisServer.stop();
     }
 
 
@@ -83,7 +89,7 @@ public abstract class BaseIntegrationTest {
         @Override
         public void execute(JobExecutionContext context) throws JobExecutionException {
             String foo = context.getTrigger().getJobDataMap().getString("foo");
-            if (!Strings.isNullOrEmpty(foo)) {
+            if (foo != null && !foo.isEmpty()) {
                 try (Jedis jedis = jedisPool.getResource()) {
                     jedis.set("foo", foo);
                 }

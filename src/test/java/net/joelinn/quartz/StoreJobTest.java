@@ -1,6 +1,22 @@
+/**
+ * Copyright (C) 2014 Joe Linn
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+// Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.quartz.*;
 import org.quartz.impl.matchers.GroupMatcher;
 import org.quartz.impl.triggers.CronTriggerImpl;
@@ -13,7 +29,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Joe Linn
@@ -50,10 +66,10 @@ public class StoreJobTest extends BaseTest{
         assertThat(jobData, hasKey("foo"));
     }
 
-    @Test(expected = ObjectAlreadyExistsException.class)
+    @Test
     public void storeJobNoReplace() throws Exception {
         jobStore.storeJob(getJobDetail(), false);
-        jobStore.storeJob(getJobDetail(), false);
+        assertThrows(ObjectAlreadyExistsException.class, () -> jobStore.storeJob(getJobDetail(), false));
     }
 
     @Test
@@ -395,5 +411,44 @@ public class StoreJobTest extends BaseTest{
         for (Trigger trigger : new ArrayList<>(jobsAndTriggers.entrySet()).get(0).getValue()) {
             assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger.getKey()));
         }
+    }
+
+    @Test
+    public void getJobDetails() throws Exception {
+        jobStore.storeJob(getJobDetail("job1", "group1"), false);
+        jobStore.storeJob(getJobDetail("job2", "group1"), false);
+        jobStore.storeJob(getJobDetail("job3", "group2"), false);
+
+        List<JobDetail> jobs = jobStore.getJobDetails(GroupMatcher.jobGroupEquals("group1"));
+
+        assertThat(jobs.stream().map(JobDetail::getKey).toList(),
+                containsInAnyOrder(new JobKey("job1", "group1"), new JobKey("job2", "group1")));
+        for (JobDetail job : jobs) {
+            assertEquals(TestJob.class, job.getJobClass());
+        }
+        assertThat(jobStore.getJobDetails(GroupMatcher.jobGroupStartsWith("group")), hasSize(3));
+        assertThat(jobStore.getJobDetails(GroupMatcher.anyJobGroup()), hasSize(3));
+        assertThat(jobStore.getJobDetails(GroupMatcher.jobGroupEquals("group3")), hasSize(0));
+    }
+
+    @Test
+    public void storedJobHasNoRenamedField() throws Exception {
+        JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+
+        assertThat(jedis.hgetAll(schema.jobHashKey(job.getKey())), not(hasKey("concurrentExecutionDisallowed")));
+    }
+
+    @Test
+    public void retrieveJobStoredWithRenamedField() throws Exception {
+        // 1.2.0 wrote this field under Quartz 2.5, which renamed isConcurrentExectionDisallowed()
+        JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+        jedis.hset(schema.jobHashKey(job.getKey()), "concurrentExecutionDisallowed", "false");
+
+        JobDetail retrievedJob = jobStore.retrieveJob(job.getKey());
+
+        assertEquals(job.getJobClass(), retrievedJob.getJobClass());
+        assertEquals(job.getDescription(), retrievedJob.getDescription());
     }
 }

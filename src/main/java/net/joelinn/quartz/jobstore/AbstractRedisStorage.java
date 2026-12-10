@@ -1,3 +1,19 @@
+/**
+ * Copyright (C) 2014 Joe Linn
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+// Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz.jobstore;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -11,9 +27,9 @@ import org.quartz.spi.TriggerFiredResult;
 import org.quartz.utils.ClassUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import redis.clients.jedis.Tuple;
 import redis.clients.jedis.commands.JedisCommands;
 import redis.clients.jedis.params.SetParams;
+import redis.clients.jedis.resps.Tuple;
 
 import java.io.IOException;
 import java.util.*;
@@ -346,6 +362,23 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
+     * Move a trigger out of the error state: to paused if its group is paused, and otherwise to waiting, as Quartz's
+     * own stores do. A trigger in any other state is left as it is. This follows Lucee's fork of this project.
+     * @param triggerKey the key of the trigger to reset
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if the trigger's state can't be set
+     */
+    public void resetTriggerFromErrorState(final TriggerKey triggerKey, T jedis) throws JobPersistenceException {
+        final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
+        final Double score = jedis.zscore(redisSchema.triggerStateKey(RedisTriggerState.ERROR), triggerHashKey);
+        if (score == null) {
+            return;
+        }
+        final boolean groupPaused = jedis.sismember(redisSchema.pausedTriggerGroupsSet(), redisSchema.triggerGroupSetKey(triggerKey));
+        setTriggerState(groupPaused ? RedisTriggerState.PAUSED : RedisTriggerState.WAITING, score, triggerHashKey, jedis);
+    }
+
+    /**
      * Check if the job identified by the given key exists in storage
      * @param jobKey the key of the desired job
      * @param jedis a thread-safe Redis connection
@@ -417,7 +450,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @return the number of jobs currently persisted in the jobstore
      */
     public int getNumberOfJobs(T jedis){
-        return jedis.scard(redisSchema.jobsSet()).intValue();
+        return (int) jedis.scard(redisSchema.jobsSet());
     }
 
     /**
@@ -426,7 +459,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @return the number of triggers currently persisted in the jobstore
      */
     public int getNumberOfTriggers(T jedis){
-        return jedis.scard(redisSchema.triggersSet()).intValue();
+        return (int) jedis.scard(redisSchema.triggersSet());
     }
 
     /**
@@ -435,7 +468,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @return the number of calendars currently persisted in the jobstore
      */
     public int getNumberOfCalendars(T jedis){
-        return jedis.scard(redisSchema.calendarsSet()).intValue();
+        return (int) jedis.scard(redisSchema.calendarsSet());
     }
 
     /**
@@ -804,6 +837,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @return the acquired triggers
      * @throws JobPersistenceException
      */
+    // zrangeByScoreWithScores() with a limit is deprecated in favour of ZRANGE ... BYSCORE, which needs Redis 6.2
+    @SuppressWarnings("deprecation")
     public List<OperableTrigger> acquireNextTriggers(long noLaterThan, int maxCount, long timeWindow, T jedis) throws JobPersistenceException, ClassNotFoundException {
         releaseTriggersCron(jedis);
         setLastInstanceActiveTime(schedulerInstanceId, System.currentTimeMillis(), jedis);
