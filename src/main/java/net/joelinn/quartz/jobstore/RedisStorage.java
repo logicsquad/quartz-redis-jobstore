@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.Pipeline;
 import redis.clients.jedis.Response;
+import redis.clients.jedis.Transaction;
 
 import java.util.*;
 
@@ -261,6 +262,32 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
                 setTriggerState(RedisTriggerState.WAITING, (double) trigger.getNextFireTime().getTime(), triggerHashKey, jedis);
             }
         }
+    }
+
+    /**
+     * Set a trigger's state in one transaction: remove the trigger from every state set and its lock, and add it to
+     * the given state's set. Done in two steps, as {@link AbstractRedisStorage#setTriggerState} does it, a connection
+     * lost between them left the trigger in no state, so it never fired again.
+     * @param state the new state to be set
+     * @param score the trigger's next fire time
+     * @param triggerHashKey the trigger hash key
+     * @param jedis a thread-safe Redis connection
+     * @return true if set, false if no state was given
+     * @throws JobPersistenceException if the set operation fails
+     */
+    @Override
+    public boolean setTriggerState(final RedisTriggerState state, final double score, final String triggerHashKey, Jedis jedis) throws JobPersistenceException {
+        if (state == null) {
+            return false;
+        }
+        final Transaction transaction = jedis.multi();
+        for (RedisTriggerState oldState : RedisTriggerState.values()) {
+            transaction.zrem(redisSchema.triggerStateKey(oldState), triggerHashKey);
+        }
+        transaction.del(redisSchema.triggerLockKey(redisSchema.triggerKey(triggerHashKey)));
+        final Response<Long> added = transaction.zadd(redisSchema.triggerStateKey(state), score, triggerHashKey);
+        transaction.exec();
+        return added.get() == 1;
     }
 
     /**
