@@ -1,7 +1,24 @@
 quartz-redis-jobstore
 =====================
 
-[![Build Status](https://secure.travis-ci.org/jlinn/quartz-redis-jobstore.png?branch=master)](http://travis-ci.org/jlinn/quartz-redis-jobstore)
+> **This is the [Logic Squad](https://logicsquad.net) fork of
+> quartz-redis-jobstore.** quartz-redis-jobstore was created by Joe
+> Linn, who developed and maintained it at
+> [jlinn/quartz-redis-jobstore](https://github.com/jlinn/quartz-redis-jobstore)
+> up to its 1.2.0 release in 2021. The original project no longer
+> appears to be under active development, so we're carrying it on
+> here, with our thanks to Joe for his work.
+>
+> quartz-redis-jobstore 2.0, in development, brings the store up to
+> date with current releases of Quartz, Jedis and Java, and is
+> published as `net.logicsquad:quartz-redis-jobstore`. It keeps the
+> original's package, `net.joelinn.quartz.jobstore`, and the way it
+> stores its data in Redis.
+>
+> Lucee maintains another fork, published as
+> `org.lucee:quartz-redis-jobstore`. The two are separate projects,
+> though their version numbers overlap. All three artifacts share a
+> package, so a project should use only one of them.
 
 A [Quartz Scheduler](http://quartz-scheduler.org/) JobStore using [Redis](http://redis.io).
 
@@ -9,7 +26,7 @@ This project was inspired by [redis-quartz](https://github.com/RedisLabs/redis-q
 
 * Redis database and key prefix are configurable.
 * Redis' [recommended distributed locking method](http://redis.io/topics/distlock) is used.
-* All of the functionality of this library is covered by a [test suite](https://github.com/jlinn/quartz-redis-jobstore/tree/master/src/test/java/net/joelinn/quartz).
+* All of the functionality of this library is covered by a [test suite](https://github.com/logicsquad/quartz-redis-jobstore/tree/develop/src/test/java/net/joelinn/quartz).
 
 ## Requirements
 * Java 7 or higher
@@ -19,9 +36,9 @@ This project was inspired by [redis-quartz](https://github.com/RedisLabs/redis-q
 Maven dependency:
 ```xml
 <dependency>
-    <groupId>net.joelinn</groupId>
+    <groupId>net.logicsquad</groupId>
     <artifactId>quartz-redis-jobstore</artifactId>
-    <version>1.2.0</version>
+    <version>2.0</version>
 </dependency>
 ```
 
