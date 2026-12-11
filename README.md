@@ -36,8 +36,8 @@ This project was inspired by [redis-quartz](https://github.com/RedisLabs/redis-q
 * Java 21 or higher
 * Quartz 2.5.2 or higher
 * Redis 6.0 or higher, or Valkey. The tests run against Redis 6.0.5 and
-  Valkey 9. Sentinel and cluster support is kept from 1.2.0, but isn't
-  tested.
+  Valkey 9, each as a single node, as a master with a sentinel, and as
+  a cluster of one node.
 
 ## Installation
 Maven dependency:
@@ -108,10 +108,12 @@ Each property's name starts with `org.quartz.jobStore.`:
 | `maxTotal` | `8` | The largest number of connections in the pool, or in each node's pool in a cluster |
 
 ## Building
-The tests run against a server in Docker, which
+The tests run against servers in Docker, which
 [Testcontainers](https://testcontainers.com) starts, so Docker must be
-running. `mvn verify` tests against Valkey 9; another image can be
-named, as in `mvn verify -Dredis.image=redis:6.0.5`.
+running on the machine that runs them. The store's tests run against a
+single node, through a sentinel and against a cluster of one node.
+`mvn verify` tests against Valkey 9; another image can be named, as in
+`mvn verify -Dredis.image=redis:6.0.5`.
 
 ## Limitations
 All GroupMatcher comparators have been implemented. 
