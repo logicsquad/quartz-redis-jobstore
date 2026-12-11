@@ -168,8 +168,10 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
             final String calendarTriggersSetKey = redisSchema.calendarTriggersSetKey(trigger.getCalendarName());
             jedis.sadd(calendarTriggersSetKey, triggerHashKey);
         }
+        // a trigger replaced keeps none of the old one's job data
+        final String triggerDataMapHashKey = redisSchema.triggerDataMapHashKey(trigger.getKey());
+        jedis.del(triggerDataMapHashKey);
         if (trigger.getJobDataMap() != null && !trigger.getJobDataMap().isEmpty()) {
-            final String triggerDataMapHashKey = redisSchema.triggerDataMapHashKey(trigger.getKey());
             jedis.hset(triggerDataMapHashKey, getStringDataMap(trigger.getJobDataMap()));
         }
 

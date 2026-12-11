@@ -147,6 +147,35 @@ public class StoreTriggerTest extends BaseTest{
     }
 
     @Test
+    public void aStoredReplacementKeepsNoneOfTheOldTriggersData() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        oldTrigger.getJobDataMap().put("old", "value");
+        storeJobAndTriggers(job, oldTrigger);
+
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        newTrigger.getJobDataMap().put("new", "value");
+        jobStore.storeTrigger(newTrigger, true);
+
+        assertEquals(Set.copyOf(newTrigger.getJobDataMap().keySet()), Set.copyOf(jobStore.retrieveTrigger(newTrigger.getKey()).getJobDataMap().keySet()));
+    }
+
+    @Test
+    public void aStoredReplacementWithoutDataDropsTheOldTriggersData() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        storeJobAndTriggers(job, oldTrigger);
+
+        // As Scheduler.scheduleJob(job, triggers, true) does
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        newTrigger.setJobDataMap(new JobDataMap());
+        jobStore.storeJobsAndTriggers(Map.of(job, Set.of(newTrigger)), true);
+
+        assertTrue(jobStore.retrieveTrigger(newTrigger.getKey()).getJobDataMap().isEmpty());
+        assertThat(jedis.exists(schema.triggerDataMapHashKey(newTrigger.getKey())), equalTo(false));
+    }
+
+    @Test
     public void getTriggersForJob() throws Exception {
         JobDetail job = getJobDetail();
         CronTriggerImpl trigger1 = getCronTrigger("trigger1", "triggerGroup", job.getKey());
