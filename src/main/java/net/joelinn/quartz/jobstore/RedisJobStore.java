@@ -148,12 +148,22 @@ public class RedisJobStore implements JobStore {
     protected long clusterCheckinInterval = 4 * 60 * 1000;
 
 
+    /**
+     * Gives the store a pool to use, in place of one built from its properties. The store destroys it on shutdown.
+     * @param jedisPool the pool, of connections to a single node or through sentinels
+     * @return this store
+     */
     public RedisJobStore setJedisPool(Pool<Jedis> jedisPool) {
         this.jedisPool = jedisPool;
         return this;
     }
 
 
+    /**
+     * Gives the store a cluster to use, in place of one built from its properties. The store closes it on shutdown.
+     * @param jedisCluster the cluster
+     * @return this store
+     */
     @SuppressWarnings("deprecation")
     public RedisJobStore setJedisCluster(JedisCluster jedisCluster) {
         this.jedisCluster = jedisCluster;
@@ -193,13 +203,17 @@ public class RedisJobStore implements JobStore {
           mapper.setTypeFactory(mapper.getTypeFactory().withClassLoader(loadHelper.getClassLoader()));
         }
 
-        if (redisCluster && jedisCluster == null) {
+        // A pool or cluster given through its setter is used as it is; otherwise one is built from the properties
+        if (jedisCluster != null || jedisPool != null) {
+            if (logger.isDebugEnabled()) {
+                logger.debug("Using the " + (jedisCluster != null ? "JedisCluster" : "pool") + " given to the store");
+            }
+        } else if (redisCluster) {
             Set<HostAndPort> nodes = buildNodesSetFromHost();
             ConnectionPoolConfig poolConfig = new ConnectionPoolConfig();
             poolConfig.setMaxTotal(maxTotal);
             jedisCluster = new JedisCluster(nodes, this.conTimeout, this.soTimeout, this.conRetries, this.password, poolConfig);
-            storage = new RedisClusterStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
-        } else if (jedisPool == null) {
+        } else {
             JedisPoolConfig jedisPoolConfig = new JedisPoolConfig();
             jedisPoolConfig.setTestOnBorrow(true);
             jedisPoolConfig.setMaxTotal(maxTotal);
@@ -219,6 +233,11 @@ public class RedisJobStore implements JobStore {
                 }
                 jedisPool = new JedisPool(jedisPoolConfig, host, port, conTimeout, soTimeout, password, database, null, ssl);
             }
+        }
+        // the storage follows the connection, as getResource() does
+        if (jedisCluster != null) {
+            storage = new RedisClusterStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
+        } else {
             storage = new RedisStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
         }
         storage.setMisfireThreshold(misfireThreshold)

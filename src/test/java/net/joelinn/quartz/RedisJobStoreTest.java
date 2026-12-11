@@ -23,7 +23,9 @@ import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
 import org.quartz.Trigger;
 import org.quartz.spi.SchedulerSignaler;
+import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisCluster;
+import redis.clients.jedis.JedisPool;
 
 import java.lang.reflect.Field;
 import java.net.InetAddress;
@@ -151,6 +153,27 @@ public class RedisJobStoreTest extends BaseTest{
         assertEquals(0, (long) jedis.scard(schema.jobsSet()));
         assertEquals(0, (long) jedis.scard(schema.triggerGroupsSet()));
         assertEquals(0, (long) jedis.scard(schema.triggersSet()));
+    }
+
+    @Test
+    // JedisPool and JedisCluster are deprecated in favour of RedisClient and RedisClusterClient (#20)
+    @SuppressWarnings("deprecation")
+    public void aGivenPoolOrClusterIsUsed() throws Exception {
+        final RedisJobStore store = new RedisJobStore();
+        if (mode == TestRedisServer.Mode.CLUSTER) {
+            store.setJedisCluster(new JedisCluster(new HostAndPort(host, port)));
+        } else {
+            store.setJedisPool(new JedisPool(host, port));
+        }
+        store.setInstanceId("givenConnectionTest");
+        store.initialize(null, mock(SchedulerSignaler.class));
+        try {
+            final JobDetail job = getJobDetail();
+            store.storeJob(job, false);
+            assertEquals(job.getKey(), store.retrieveJob(job.getKey()).getKey());
+        } finally {
+            store.shutdown();
+        }
     }
 
     @Test
