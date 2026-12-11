@@ -29,6 +29,8 @@ import redis.clients.jedis.params.ClientKillParams;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 
+import java.util.stream.Stream;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -41,6 +43,13 @@ import static org.mockito.Mockito.mock;
  * catch, and not one of jedis's unchecked exceptions.
  */
 public class UnreachableRedisTest extends BaseTest {
+    /**
+     * Runs against a single node only: the tests lose a single node, or a connection to one.
+     */
+    static Stream<TestRedisServer.Mode> modes() {
+        return Stream.of(TestRedisServer.Mode.SINGLE);
+    }
+
     @Test
     public void redisThatIsNotListening() throws Exception {
         final int unused;

@@ -20,6 +20,9 @@ import net.jodah.concurrentunit.Waiter;
 import net.joelinn.quartz.jobstore.RedisJobStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.quartz.*;
 import org.quartz.impl.StdSchedulerFactory;
 import org.quartz.simpl.PropertySettingJobFactory;
@@ -31,39 +34,55 @@ import redis.clients.jedis.util.Pool;
 
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 /**
  * @author Joe Linn
  *         12/4/2016
+ *
+ * <p>Each test class runs once for each {@link TestRedisServer.Mode}: against a single node, through a sentinel and
+ * against a cluster.</p>
  */
+@ParameterizedClass(name = "{0}")
+@MethodSource("modes")
 public abstract class BaseIntegrationTest {
     private static final Logger log = LoggerFactory.getLogger(BaseIntegrationTest.class);
+
+    /**
+     * Gives the modes a test class runs in: all of them, unless the test class hides this with a method of its own.
+     */
+    static Stream<TestRedisServer.Mode> modes() {
+        return Stream.of(TestRedisServer.Mode.values());
+    }
+
+    /** How the scheduler's store reaches Redis in this run of the test class */
+    @Parameter
+    protected TestRedisServer.Mode mode;
+
+    /** The server for {@link #mode} */
+    protected TestRedisServer server;
 
     protected Scheduler scheduler;
     protected Pool<Jedis> jedisPool;
 
-    protected int port;
-    protected static final String HOST = TestRedisServer.host();
-
 
     @BeforeEach
     public void setUp() throws Exception {
-        port = TestRedisServer.port();
-        TestRedisServer.flushAll();
+        server = TestRedisServer.get(mode);
+        server.flushAll();
 
-        jedisPool = new JedisPool(HOST, port);
+        jedisPool = new JedisPool(server.host(), server.port());
 
 
-        scheduler = new StdSchedulerFactory(schedulerConfig(HOST, port)).getScheduler();
+        scheduler = new StdSchedulerFactory(schedulerConfig()).getScheduler();
         scheduler.start();
     }
 
 
-    protected Properties schedulerConfig(String host, int port) {
+    protected Properties schedulerConfig() {
         Properties config = new Properties();
         config.setProperty(StdSchedulerFactory.PROP_JOB_STORE_CLASS, RedisJobStore.class.getName());
-        config.setProperty("org.quartz.jobStore.host", host);
-        config.setProperty("org.quartz.jobStore.port", String.valueOf(port));
+        server.configure(config);
         config.setProperty("org.quartz.threadPool.threadCount", "1");
         config.setProperty("org.quartz.jobStore.misfireThreshold", "500");
         return config;

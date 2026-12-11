@@ -25,6 +25,8 @@ import org.quartz.impl.triggers.CronTriggerImpl;
 import org.testcontainers.containers.GenericContainer;
 import redis.clients.jedis.Jedis;
 
+import java.util.stream.Stream;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -34,6 +36,13 @@ import static org.mockito.Mockito.mock;
  * state is never acquired, so it never fires again.
  */
 public class TriggerStateChangeTest extends BaseTest {
+    /**
+     * Runs against a single node only: the test makes its own server.
+     */
+    static Stream<TestRedisServer.Mode> modes() {
+        return Stream.of(TestRedisServer.Mode.SINGLE);
+    }
+
     @Test
     public void aFailedChangeOfStateKeepsTheOldState() throws Exception {
         try (GenericContainer<?> redis = TestRedisServer.newContainer()) {

@@ -23,15 +23,19 @@ import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
 import org.quartz.Trigger;
 import org.quartz.spi.SchedulerSignaler;
+import redis.clients.jedis.JedisCluster;
 
 import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -48,10 +52,9 @@ public class RedisJobStoreTest extends BaseTest{
         quartzProperties.setProperty("org.quartz.scheduler.instanceName", "testScheduler");
         quartzProperties.setProperty("org.quartz.threadPool.threadCount", "3");
         quartzProperties.setProperty("org.quartz.jobStore.class", RedisJobStore.class.getName());
-        quartzProperties.setProperty("org.quartz.jobStore.host", host);
-        quartzProperties.setProperty("org.quartz.jobStore.port", Integer.toString(port));
+        server.configure(quartzProperties);
         quartzProperties.setProperty("org.quartz.jobStore.lockTimeout", "2000");
-        quartzProperties.setProperty("org.quartz.jobStore.database", "1");
+        quartzProperties.setProperty("org.quartz.jobStore.database", Integer.toString(server.database(1)));
 
         testJobStore(quartzProperties);
     }
@@ -62,9 +65,8 @@ public class RedisJobStoreTest extends BaseTest{
         quartzProperties.setProperty("org.quartz.scheduler.instanceName", "testScheduler");
         quartzProperties.setProperty("org.quartz.threadPool.threadCount", "3");
         quartzProperties.setProperty("org.quartz.jobStore.class", RedisJobStore.class.getName());
-        quartzProperties.setProperty("org.quartz.jobStore.host", host);
-        quartzProperties.setProperty("org.quartz.jobStore.port", Integer.toString(port));
-        quartzProperties.setProperty("org.quartz.jobStore.database", "1");
+        server.configure(quartzProperties);
+        quartzProperties.setProperty("org.quartz.jobStore.database", Integer.toString(server.database(1)));
         // Quartz refuses a job store property that has no setter
         quartzProperties.setProperty("org.quartz.jobStore.conTimeout", "5000");
         quartzProperties.setProperty("org.quartz.jobStore.soTimeout", "5000");
@@ -93,22 +95,41 @@ public class RedisJobStoreTest extends BaseTest{
 
     @Test
     public void maxTotalSizesThePool() throws Exception {
-        assertEquals(8, pool(jobStore).getMaxTotal());
+        for (GenericObjectPool<?> pool : pools(jobStore)) {
+            assertEquals(8, pool.getMaxTotal());
+        }
 
         RedisJobStore store = new RedisJobStore();
-        store.setHost(host);
-        store.setPort(port);
+        server.configure(store);
         store.setMaxTotal(16);
         store.initialize(null, mock(SchedulerSignaler.class));
-        assertEquals(16, pool(store).getMaxTotal());
-        assertTrue(pool(store).getTestOnBorrow());
+        final List<GenericObjectPool<?>> pools = pools(store);
+        assertFalse(pools.isEmpty());
+        for (GenericObjectPool<?> pool : pools) {
+            assertEquals(16, pool.getMaxTotal());
+            // The store asks only a pool of single-node connections to test them when they're borrowed
+            if (mode != TestRedisServer.Mode.CLUSTER) {
+                assertTrue(pool.getTestOnBorrow());
+            }
+        }
         store.shutdown();
     }
 
-    private static GenericObjectPool<?> pool(RedisJobStore store) throws ReflectiveOperationException {
-        Field pool = RedisJobStore.class.getDeclaredField("jedisPool");
+    /**
+     * Gives the store's pools: its one pool, or a cluster's pool for each node.
+     */
+    // JedisCluster is deprecated in favour of RedisClusterClient, and the store still uses it
+    @SuppressWarnings("deprecation")
+    private static List<GenericObjectPool<?>> pools(RedisJobStore store) throws ReflectiveOperationException {
+        final Field cluster = RedisJobStore.class.getDeclaredField("jedisCluster");
+        cluster.setAccessible(true);
+        final JedisCluster jedisCluster = (JedisCluster) cluster.get(store);
+        if (jedisCluster != null) {
+            return new ArrayList<>(jedisCluster.getClusterNodes().values());
+        }
+        final Field pool = RedisJobStore.class.getDeclaredField("jedisPool");
         pool.setAccessible(true);
-        return (GenericObjectPool<?>) pool.get(store);
+        return List.of((GenericObjectPool<?>) pool.get(store));
     }
 
     @Test

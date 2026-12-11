@@ -29,6 +29,7 @@ import static net.joelinn.quartz.TestUtils.createCronTrigger;
 import static net.joelinn.quartz.TestUtils.createJob;
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * @author Joe Linn
@@ -37,8 +38,8 @@ import static org.hamcrest.MatcherAssert.assertThat;
 public class MultiThreadedIntegrationTest extends BaseIntegrationTest {
 
     @Override
-    protected Properties schedulerConfig(String host, int port) {
-        Properties config = super.schedulerConfig(host, port);
+    protected Properties schedulerConfig() {
+        Properties config = super.schedulerConfig();
         config.setProperty("org.quartz.threadPool.threadCount", "2");
         return config;
     }
@@ -87,6 +88,8 @@ public class MultiThreadedIntegrationTest extends BaseIntegrationTest {
     
     @Test
     public void testDisallowConcurrent() throws Exception {
+        assumeFalse(mode == TestRedisServer.Mode.CLUSTER,
+                "The cluster storage doesn't block a non-concurrent job's fired trigger, so the job runs concurrently (#25).");
         JobDetail job1 = createJob(SingletonSleepJob.class, "job1", "group1");
         CronTrigger trigger1 = createCronTrigger("trigger1", "group1", "* * * * * ?");
         CronTrigger trigger2 = createCronTrigger("trigger2", "group2", "* * * * * ?")

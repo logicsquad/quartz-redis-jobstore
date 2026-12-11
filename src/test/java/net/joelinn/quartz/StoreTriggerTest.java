@@ -18,7 +18,7 @@ package net.joelinn.quartz;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import net.joelinn.quartz.jobstore.RedisJobStoreSchema;
-import net.joelinn.quartz.jobstore.AbstractRedisStorage;
+import net.joelinn.quartz.jobstore.RedisClusterStorage;
 import net.joelinn.quartz.jobstore.RedisStorage;
 import net.joelinn.quartz.jobstore.RedisTriggerState;
 import org.hamcrest.MatcherAssert;
@@ -30,6 +30,8 @@ import org.quartz.impl.triggers.CronTriggerImpl;
 import org.quartz.spi.OperableTrigger;
 import org.quartz.spi.SchedulerSignaler;
 import org.quartz.spi.TriggerFiredResult;
+import redis.clients.jedis.HostAndPort;
+import redis.clients.jedis.JedisCluster;
 
 import java.util.*;
 
@@ -43,6 +45,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -126,6 +129,7 @@ public class StoreTriggerTest extends BaseTest{
         //  ensure that both the trigger and job were removed
         assertThat(jobStore.retrieveTrigger(trigger2.getKey()), nullValue());
         assertThat(jobStore.retrieveJob(job.getKey()), nullValue());
+        assumeFalse(mode == TestRedisServer.Mode.CLUSTER, "The cluster storage leaves a removed trigger's data map behind (#26).");
         MatcherAssert.assertThat(jedis.exists(schema.triggerDataMapHashKey(trigger1.getKey())), equalTo(false));
     }
 
@@ -208,9 +212,6 @@ public class StoreTriggerTest extends BaseTest{
 
     @Test
     public void getTriggerState() throws Exception {
-        SchedulerSignaler signaler = mock(SchedulerSignaler.class);
-        AbstractRedisStorage storageDriver = new RedisStorage(new RedisJobStoreSchema(), new ObjectMapper(), signaler, "scheduler1", 2000);
-
         // attempt to retrieve the state of a non-existent trigger
         Trigger.TriggerState state = jobStore.getTriggerState(new TriggerKey("foobar"));
         assertEquals(Trigger.TriggerState.NONE, state);
@@ -225,7 +226,7 @@ public class StoreTriggerTest extends BaseTest{
         assertEquals(Trigger.TriggerState.NORMAL, state);
 
         // set the trigger's state
-        storageDriver.setTriggerState(RedisTriggerState.WAITING, 500, schema.triggerHashKey(cronTrigger.getKey()), jedis);
+        setTriggerState(RedisTriggerState.WAITING, 500, cronTrigger.getKey());
 
         // the trigger's state should now be NORMAL
         state = jobStore.getTriggerState(cronTrigger.getKey());
@@ -234,9 +235,6 @@ public class StoreTriggerTest extends BaseTest{
 
     @Test
     public void pauseTrigger() throws Exception {
-        SchedulerSignaler signaler = mock(SchedulerSignaler.class);
-        AbstractRedisStorage storageDriver = new RedisStorage(new RedisJobStoreSchema(), new ObjectMapper(), signaler, "scheduler1", 2000);
-
         // store a trigger
         JobDetail job = getJobDetail();
         CronTriggerImpl cronTrigger = getCronTrigger("trigger1", "group1", job.getKey());
@@ -244,21 +242,21 @@ public class StoreTriggerTest extends BaseTest{
         jobStore.storeTrigger(cronTrigger, false);
 
         // set the trigger's state to COMPLETED
-        storageDriver.setTriggerState(RedisTriggerState.COMPLETED, 500, schema.triggerHashKey(cronTrigger.getKey()), jedis);
+        setTriggerState(RedisTriggerState.COMPLETED, 500, cronTrigger.getKey());
         jobStore.pauseTrigger(cronTrigger.getKey());
 
         // trigger's state should not have changed
         assertEquals(Trigger.TriggerState.COMPLETE, jobStore.getTriggerState(cronTrigger.getKey()));
 
         // set the trigger's state to BLOCKED
-        storageDriver.setTriggerState(RedisTriggerState.BLOCKED, 500, schema.triggerHashKey(cronTrigger.getKey()), jedis);
+        setTriggerState(RedisTriggerState.BLOCKED, 500, cronTrigger.getKey());
         jobStore.pauseTrigger(cronTrigger.getKey());
 
         // trigger's state should be PAUSED
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(cronTrigger.getKey()));
 
         // set the trigger's state to ACQUIRED
-        storageDriver.setTriggerState(RedisTriggerState.ACQUIRED, 500, schema.triggerHashKey(cronTrigger.getKey()), jedis);
+        setTriggerState(RedisTriggerState.ACQUIRED, 500, cronTrigger.getKey());
         jobStore.pauseTrigger(cronTrigger.getKey());
 
         // trigger's state should be PAUSED
@@ -662,5 +660,24 @@ public class StoreTriggerTest extends BaseTest{
 
     private static List<TriggerKey> triggerKeys(List<OperableTrigger> triggers) {
         return triggers.stream().map(Trigger::getKey).toList();
+    }
+
+    /**
+     * Sets a trigger's state as the store's own storage does for the server in use.
+     */
+    // JedisCluster is deprecated in favour of RedisClusterClient, and the store still uses it
+    @SuppressWarnings("deprecation")
+    private void setTriggerState(final RedisTriggerState state, final double score, final TriggerKey triggerKey) throws JobPersistenceException {
+        final SchedulerSignaler signaler = mock(SchedulerSignaler.class);
+        final String triggerHashKey = schema.triggerHashKey(triggerKey);
+        if (mode == TestRedisServer.Mode.CLUSTER) {
+            try (JedisCluster cluster = new JedisCluster(new HostAndPort(host, port))) {
+                new RedisClusterStorage(new RedisJobStoreSchema(), new ObjectMapper(), signaler, "scheduler1", 2000)
+                        .setTriggerState(state, score, triggerHashKey, cluster);
+            }
+        } else {
+            new RedisStorage(new RedisJobStoreSchema(), new ObjectMapper(), signaler, "scheduler1", 2000)
+                    .setTriggerState(state, score, triggerHashKey, jedis);
+        }
     }
 }

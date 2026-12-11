@@ -20,6 +20,9 @@ import net.joelinn.quartz.jobstore.RedisJobStore;
 import net.joelinn.quartz.jobstore.RedisJobStoreSchema;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.quartz.Calendar;
 import org.quartz.*;
 import org.quartz.impl.StdSchedulerFactory;
@@ -34,6 +37,7 @@ import redis.clients.jedis.util.Pool;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.stream.Stream;
 
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
@@ -45,8 +49,27 @@ import static org.mockito.Mockito.mock;
 /**
  * Joe Linn
  * 7/15/2014
+ *
+ * <p>Each test class runs once for each {@link TestRedisServer.Mode}: against a single node, through a sentinel and
+ * against a cluster.</p>
  */
+@ParameterizedClass(name = "{0}")
+@MethodSource("modes")
 public abstract class BaseTest {
+    /**
+     * Gives the modes a test class runs in: all of them, unless the test class hides this with a method of its own.
+     */
+    static Stream<TestRedisServer.Mode> modes() {
+        return Stream.of(TestRedisServer.Mode.values());
+    }
+
+    /** How the store reaches Redis in this run of the test class */
+    @Parameter
+    protected TestRedisServer.Mode mode;
+
+    /** The server for {@link #mode} */
+    protected TestRedisServer server;
+
     protected Pool<Jedis> jedisPool;
 
     protected RedisJobStore jobStore;
@@ -63,18 +86,18 @@ public abstract class BaseTest {
 
     @BeforeEach
     public void setUpRedis() throws IOException, SchedulerConfigException {
-        host = TestRedisServer.host();
-        port = TestRedisServer.port();
-        TestRedisServer.flushAll();
-        final short database = 1;
+        server = TestRedisServer.get(mode);
+        host = server.host();
+        port = server.port();
+        server.flushAll();
+        final int database = server.database(1);
         JedisPoolConfig jedisPoolConfig = new JedisPoolConfig();
         jedisPoolConfig.setTestOnBorrow(true);
         jedisPool = new JedisPool(jedisPoolConfig, host, port, Protocol.DEFAULT_TIMEOUT, null, database);
 
         jobStore = new RedisJobStore();
-        jobStore.setHost(host);
+        server.configure(jobStore);
         jobStore.setLockTimeout(2000);
-        jobStore.setPort(port);
         jobStore.setInstanceId("testJobStore1");
         jobStore.setDatabase(database);
         mockScheduleSignaler = mock(SchedulerSignaler.class);
