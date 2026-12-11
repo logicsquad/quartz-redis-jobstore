@@ -102,6 +102,20 @@
             <groupId>redis.clients</groupId>
             <artifactId>jedis</artifactId>
             <version>8.1.0</version>
+            <!-- Jedis uses these only in its RedisJSON commands and its multi-cluster
+                failover, neither of which the store uses. An application with its own
+                copy of org.json then has only one. JsonLibrariesExcludedTest checks that
+                they stay out. -->
+            <exclusions>
+                <exclusion>
+                    <groupId>org.json</groupId>
+                    <artifactId>json</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>com.google.code.gson</groupId>
+                    <artifactId>gson</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
 
         <dependency>
