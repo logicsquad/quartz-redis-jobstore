@@ -75,7 +75,8 @@ public class RetryExtension implements TestTemplateInvocationContextProvider {
         @Override
         public List<Extension> getAdditionalExtensions() {
             return List.of((TestExecutionExceptionHandler) (context, throwable) -> {
-                if (run == runs) {
+                // A run that a failed assumption skips hasn't failed
+                if (run == runs || throwable instanceof TestAbortedException) {
                     throw throwable;
                 }
                 log.warn("Test {} failed on run {} of {}. Retrying.", context.getRequiredTestMethod().getName(), run, runs, throwable);
