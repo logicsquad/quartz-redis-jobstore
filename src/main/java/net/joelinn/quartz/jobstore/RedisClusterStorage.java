@@ -247,6 +247,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
         }
         unsetTriggerState(triggerHashKey, jedis);
         jedis.del(triggerHashKey);
+        jedis.del(redisSchema.triggerDataMapHashKey(triggerKey));
         return true;
     }
 

@@ -45,7 +45,6 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -129,8 +128,22 @@ public class StoreTriggerTest extends BaseTest{
         //  ensure that both the trigger and job were removed
         assertThat(jobStore.retrieveTrigger(trigger2.getKey()), nullValue());
         assertThat(jobStore.retrieveJob(job.getKey()), nullValue());
-        assumeFalse(mode == TestRedisServer.Mode.CLUSTER, "The cluster storage leaves a removed trigger's data map behind (#26).");
         MatcherAssert.assertThat(jedis.exists(schema.triggerDataMapHashKey(trigger1.getKey())), equalTo(false));
+    }
+
+    @Test
+    public void aReplacedTriggerKeepsNoneOfTheOldTriggersData() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        oldTrigger.getJobDataMap().put("old", "value");
+        storeJobAndTriggers(job, oldTrigger);
+
+        // Quartz's rescheduleJob() replaces a trigger, often with one of the same key
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        newTrigger.getJobDataMap().put("new", "value");
+        assertTrue(jobStore.replaceTrigger(oldTrigger.getKey(), newTrigger));
+
+        assertEquals(Set.copyOf(newTrigger.getJobDataMap().keySet()), Set.copyOf(jobStore.retrieveTrigger(newTrigger.getKey()).getJobDataMap().keySet()));
     }
 
     @Test
