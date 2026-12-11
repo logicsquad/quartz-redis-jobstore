@@ -739,7 +739,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
 
             final Date previousFireTime = trigger.getPreviousFireTime();
             trigger.triggered(calendar);
-            storeTimesTriggered(trigger, triggerHashKey, jedis);
+            storeTriggered(trigger, triggerHashKey, jedis);
 
             // set the trigger state to WAITING
             final Date nextFireDate = trigger.getNextFireTime();
@@ -794,7 +794,6 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
                 jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME, "");
                 unsetTriggerState(triggerHashKey, jedis);
             }
-            jedis.hset(triggerHashKey, TRIGGER_PREVIOUS_FIRE_TIME, Long.toString(System.currentTimeMillis()));
 
             results.add(new TriggerFiredResult(triggerFiredBundle));
         }
