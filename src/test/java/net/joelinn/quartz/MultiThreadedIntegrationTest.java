@@ -29,7 +29,6 @@ import static net.joelinn.quartz.TestUtils.createCronTrigger;
 import static net.joelinn.quartz.TestUtils.createJob;
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * @author Joe Linn
@@ -88,8 +87,6 @@ public class MultiThreadedIntegrationTest extends BaseIntegrationTest {
     
     @Test
     public void testDisallowConcurrent() throws Exception {
-        assumeFalse(mode == TestRedisServer.Mode.CLUSTER,
-                "The cluster storage doesn't block a non-concurrent job's fired trigger, so the job runs concurrently (#25).");
         JobDetail job1 = createJob(SingletonSleepJob.class, "job1", "group1");
         CronTrigger trigger1 = createCronTrigger("trigger1", "group1", "* * * * * ?");
         CronTrigger trigger2 = createCronTrigger("trigger2", "group2", "* * * * * ?")

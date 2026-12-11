@@ -39,7 +39,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static net.joelinn.quartz.TestUtils.createCronTrigger;
 import static net.joelinn.quartz.TestUtils.createJob;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.hamcrest.Matchers.*;
 
 /**
@@ -90,8 +89,6 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
 
     @Retry(5)
     public void testMultipleSchedulers() throws Exception {
-        assumeFalse(mode == TestRedisServer.Mode.CLUSTER,
-                "The cluster storage doesn't block a non-concurrent job's fired trigger, so the first scheduler acquires it again before it stops, and holds it (#25).");
         scheduler.setJobFactory(new RedisJobFactory());
         scheduler2.setJobFactory(new RedisJobFactory());
 

@@ -679,6 +679,18 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
             trigger.triggered(calendar);
             storeTriggered(trigger, triggerHashKey, jedis);
 
+            // release the fired trigger first, so that a job which disallows concurrent execution blocks it below with
+            // the job's other triggers
+            if (trigger.getNextFireTime() != null) {
+                final long nextFireTime = trigger.getNextFireTime().getTime();
+                jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME, Long.toString(nextFireTime));
+                logger.debug(String.format("Releasing trigger %s with next fire time %s. Setting state to WAITING.", triggerHashKey, nextFireTime));
+                setTriggerState(RedisTriggerState.WAITING, (double) nextFireTime, triggerHashKey, jedis);
+            } else {
+                jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME, "");
+                unsetTriggerState(triggerHashKey, jedis);
+            }
+
             JobDetail job = retrieveJob(trigger.getJobKey(), jedis);
             TriggerFiredBundle triggerFiredBundle = new TriggerFiredBundle(job, trigger, calendar, false, new Date(), trigger.getPreviousFireTime(), previousFireTime, trigger.getNextFireTime());
 
@@ -703,17 +715,6 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
                 }
                 jedis.set(redisSchema.jobBlockedKey(job.getKey()), schedulerInstanceId);
                 jedis.sadd(redisSchema.blockedJobsSet(), jobHashKey);
-            }
-
-            // release the fired trigger
-            if (trigger.getNextFireTime() != null) {
-                final long nextFireTime = trigger.getNextFireTime().getTime();
-                jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME, Long.toString(nextFireTime));
-                logger.debug(String.format("Releasing trigger %s with next fire time %s. Setting state to WAITING.", triggerHashKey, nextFireTime));
-                setTriggerState(RedisTriggerState.WAITING, (double) nextFireTime, triggerHashKey, jedis);
-            } else {
-                jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME, "");
-                unsetTriggerState(triggerHashKey, jedis);
             }
 
             results.add(new TriggerFiredResult(triggerFiredBundle));
