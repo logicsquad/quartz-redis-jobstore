@@ -258,9 +258,14 @@ public class RedisJobStore implements JobStore {
      * shutting down.
      */
     @Override
+    // JedisCluster is deprecated in favour of RedisClusterClient (#20)
+    @SuppressWarnings("deprecation")
     public void shutdown() {
         if(jedisPool != null){
             jedisPool.destroy();
+        }
+        if (jedisCluster != null) {
+            jedisCluster.close();
         }
     }
 

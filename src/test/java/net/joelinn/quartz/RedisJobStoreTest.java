@@ -29,6 +29,7 @@ import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -150,6 +151,48 @@ public class RedisJobStoreTest extends BaseTest{
         assertEquals(0, (long) jedis.scard(schema.jobsSet()));
         assertEquals(0, (long) jedis.scard(schema.triggerGroupsSet()));
         assertEquals(0, (long) jedis.scard(schema.triggersSet()));
+    }
+
+    @Test
+    public void shutdownClosesTheStoresConnections() throws Exception {
+        final Set<String> before = clientIds();
+        final RedisJobStore store = new RedisJobStore();
+        server.configure(store);
+        store.setInstanceId("shutdownTest");
+        store.setDatabase(server.database(1));
+        store.initialize(null, mock(SchedulerSignaler.class));
+        store.storeJob(getJobDetail(), false);
+        final Set<String> opened = clientIds();
+        opened.removeAll(before);
+        assertFalse(opened.isEmpty(), "the store has connections of its own");
+
+        store.shutdown();
+
+        // The server drops a closed connection from its list once it has read the close
+        final long deadline = System.currentTimeMillis() + 2_000L;
+        Set<String> open = clientIds();
+        open.retainAll(opened);
+        while (!open.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+            open = clientIds();
+            open.retainAll(opened);
+        }
+        assertTrue(open.isEmpty(), "connections left open after shutdown: " + open);
+    }
+
+    /**
+     * Gives the ids of the clients connected to the server the store keeps its data on.
+     */
+    private Set<String> clientIds() {
+        final Set<String> ids = new HashSet<>();
+        for (String client : jedis.clientList().split("\n")) {
+            for (String field : client.split(" ")) {
+                if (field.startsWith("id=")) {
+                    ids.add(field.substring(3));
+                }
+            }
+        }
+        return ids;
     }
 
     @Test
