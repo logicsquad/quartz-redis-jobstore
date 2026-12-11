@@ -35,6 +35,8 @@ import redis.clients.jedis.exceptions.JedisException;
 import redis.clients.jedis.util.Pool;
 
 import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Joe Linn
@@ -56,6 +58,18 @@ public class RedisJobStore implements JobStore {
     // behaviour, and those that use them say so; the move is for 2.1.
     @SuppressWarnings("deprecation")
     private JedisCluster jedisCluster;
+
+    /**
+     * Set once the store has shut down, after which it refuses every operation rather than reconnect
+     */
+    private volatile boolean shutDown;
+
+    /**
+     * Held shared by each operation, and exclusively by {@link #shutdown()}, which so waits for those in flight
+     */
+    private final ReentrantReadWriteLock operations = new ReentrantReadWriteLock();
+
+    private static final String SHUT_DOWN = "The job store has shut down.";
 
     /**
      * Redis lock timeout in milliseconds
@@ -275,16 +289,41 @@ public class RedisJobStore implements JobStore {
      * Called by the QuartzScheduler to inform the <code>JobStore</code> that
      * it should free up all of it's resources because the scheduler is
      * shutting down.
+     *
+     * <p>The store then refuses every operation, and lets those in flight finish first, for up to the lock timeout, so
+     * that each has written all it will, and released the store's lock in Redis, before the connections close.
+     * Quartz's {@code shutdown(false)} doesn't wait for its scheduler thread, and a JedisCluster reconnects after it
+     * has been closed, so a store that went on working would let a scheduler that has shut down write, and look alive
+     * to the others.</p>
      */
     @Override
     // JedisCluster is deprecated in favour of RedisClusterClient (#20)
     @SuppressWarnings("deprecation")
     public void shutdown() {
-        if(jedisPool != null){
-            jedisPool.destroy();
+        shutDown = true;
+        boolean quiet = false;
+        // A thread in an operation itself, such as a listener told of a misfire, can't wait for the others to finish
+        if (operations.getReadHoldCount() == 0) {
+            try {
+                quiet = operations.writeLock().tryLock(lockTimeout, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
-        if (jedisCluster != null) {
-            jedisCluster.close();
+        if (!quiet) {
+            logger.warn("Shutting down with job store operations still in flight.");
+        }
+        try {
+            if(jedisPool != null){
+                jedisPool.destroy();
+            }
+            if (jedisCluster != null) {
+                jedisCluster.close();
+            }
+        } finally {
+            if (quiet) {
+                operations.writeLock().unlock();
+            }
         }
     }
 
@@ -1303,6 +1342,19 @@ public class RedisJobStore implements JobStore {
         if (errorMessage == null || errorMessage.isEmpty()) {
             errorMessage = "Job storage error.";
         }
+        operations.readLock().lock();
+        try {
+            if (shutDown) {
+                throw new JobPersistenceException(errorMessage, new IllegalStateException(SHUT_DOWN));
+            }
+            return doWithLockAndConnection(callback, errorMessage);
+        } finally {
+            operations.readLock().unlock();
+        }
+    }
+
+    private <T> T doWithLockAndConnection(LockCallback<T> callback, String errorMessage)
+            throws JobPersistenceException {
         // jedis's exceptions are unchecked, and Quartz's callers catch only a JobPersistenceException, so a Redis that
         // can't be reached, or is lost, must end as one, whether at the connection, in the work or at the unlock.
         final JedisCommands jedis;
@@ -1312,8 +1364,13 @@ public class RedisJobStore implements JobStore {
             throw new JobPersistenceException(errorMessage, e);
         }
         JobPersistenceException failure = null;
+        // The lock's value is the store's, not the thread's: a thread that didn't take the lock would release another's
+        boolean locked = false;
         try {
-            storage.waitForLock(jedis);
+            locked = storage.waitForLock(jedis, () -> shutDown);
+            if (!locked) {
+                throw new IllegalStateException(SHUT_DOWN);
+            }
             return callback.doWithLock(jedis);
         } catch (ObjectAlreadyExistsException e) {
             failure = e;
@@ -1323,7 +1380,9 @@ public class RedisJobStore implements JobStore {
             throw failure;
         } finally {
             try {
-                storage.unlock(jedis);
+                if (locked) {
+                    storage.unlock(jedis);
+                }
             } catch (JedisException e) {
                 // The work's own failure, if any, is the one to report
                 if (failure != null) {

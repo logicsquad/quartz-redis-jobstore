@@ -34,6 +34,7 @@ import redis.clients.jedis.resps.Tuple;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
 /**
  * Joe Linn
@@ -118,7 +119,20 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jedis a thread-safe Redis connection
      */
     public void waitForLock(T jedis){
+        waitForLock(jedis, () -> false);
+    }
+
+    /**
+     * Attempt to acquire lock, waiting until it is acquired, or until the given condition holds.
+     * @param jedis a thread-safe Redis connection
+     * @param giveUp checked before each wait for the lock: once it holds, waiting stops
+     * @return true if the lock was acquired; false if waiting stopped first
+     */
+    public boolean waitForLock(T jedis, BooleanSupplier giveUp){
         while(!lock(jedis)){
+            if (giveUp.getAsBoolean()) {
+                return false;
+            }
             try {
                 logger.debug("Waiting for Redis lock.");
                 Thread.sleep(randomInt(75, 125));
@@ -126,6 +140,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                 logger.error("Interrupted while waiting for lock.", e);
             }
         }
+        return true;
     }
 
     /**

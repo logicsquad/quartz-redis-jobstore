@@ -21,7 +21,10 @@ import org.apache.commons.pool2.impl.GenericObjectPool;
 import org.junit.jupiter.api.Test;
 import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
+import org.quartz.SimpleScheduleBuilder;
 import org.quartz.Trigger;
+import org.quartz.TriggerBuilder;
+import org.quartz.spi.OperableTrigger;
 import org.quartz.spi.SchedulerSignaler;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisCluster;
@@ -30,24 +33,33 @@ import redis.clients.jedis.JedisPool;
 import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * Joe Linn
  * 7/22/2014
  */
 public class RedisJobStoreTest extends BaseTest{
+    private static final int TRIGGERS_IN_FLIGHT = 500;
 
     @Test
     public void redisJobStoreWithScheduler() throws Exception {
@@ -201,6 +213,113 @@ public class RedisJobStoreTest extends BaseTest{
             open.retainAll(opened);
         }
         assertTrue(open.isEmpty(), "connections left open after shutdown: " + open);
+    }
+
+    /**
+     * A store that has shut down refuses every operation. A JedisCluster reconnects after it has been closed, so a
+     * store that didn't would let a scheduler that has shut down go on writing, and look alive to the others.
+     */
+    @Test
+    public void aStoreThatHasShutDownRefusesOperations() throws Exception {
+        final RedisJobStore store = new RedisJobStore();
+        server.configure(store);
+        store.setInstanceId("shutDownTest");
+        store.setDatabase(server.database(1));
+        store.initialize(null, mock(SchedulerSignaler.class));
+        store.storeJob(getJobDetail(), false);
+        store.shutdown();
+        final Set<String> before = clientIds();
+
+        final JobDetail job = getJobDetail("afterShutdown", "shutDownTest");
+        assertThrows(JobPersistenceException.class, () -> store.storeJob(job, false));
+
+        assertFalse(jedis.exists(schema.jobHashKey(job.getKey())), "the store wrote after shutting down");
+        final Set<String> opened = clientIds();
+        opened.removeAll(before);
+        assertTrue(opened.isEmpty(), "the store connected after shutting down: " + opened);
+    }
+
+    /**
+     * A listener told of a misfire hears of it within the store's operation, so if it shuts the scheduler down, the
+     * store can't wait for its operations to finish, its own among them.
+     */
+    @Test
+    public void aShutdownFromWithinAnOperationDoesNotWaitForIt() throws Exception {
+        final RedisJobStore store = new RedisJobStore();
+        server.configure(store);
+        store.setInstanceId("shutDownTest");
+        store.setDatabase(server.database(1));
+        final SchedulerSignaler signaler = mock(SchedulerSignaler.class);
+        doAnswer(invocation -> {
+            store.shutdown();
+            return null;
+        }).when(signaler).notifyTriggerListenersMisfired(any());
+        store.initialize(null, signaler);
+        final JobDetail job = getJobDetail();
+        final OperableTrigger trigger = (OperableTrigger) TriggerBuilder.newTrigger()
+                .forJob(job.getKey())
+                .withIdentity("misfired", "shutDownTest")
+                .startAt(new Date(System.currentTimeMillis() - 120_000L))
+                .withSchedule(SimpleScheduleBuilder.repeatSecondlyForever())
+                .build();
+        trigger.computeFirstFireTime(null);
+        store.storeJobAndTrigger(job, trigger);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            try {
+                store.acquireNextTriggers(System.currentTimeMillis() + 1_000L, 1, 0L);
+            } catch (JobPersistenceException e) {
+                // the store has shut down under it
+            }
+        });
+
+        verify(signaler).notifyTriggerListenersMisfired(any());
+        assertThrows(JobPersistenceException.class, () -> store.retrieveJob(job.getKey()));
+    }
+
+    /**
+     * Quartz's {@code shutdown(false)} interrupts its scheduler thread, and shuts the store down without waiting for
+     * it, so the thread can still be in a store call. That call must be over when the store has shut down, its lock
+     * released, or what it writes lands after: the scheduler's last active time, say, which makes a scheduler that
+     * has shut down look alive to the others.
+     */
+    @Test
+    public void shutdownWaitsForAnOperationInFlight() throws Exception {
+        final RedisJobStore store = new RedisJobStore();
+        server.configure(store);
+        store.setInstanceId("lockTest");
+        store.setDatabase(server.database(1));
+        store.initialize(null, mock(SchedulerSignaler.class));
+
+        // Storing many triggers holds the store's lock for a while
+        final JobDetail job = getJobDetail();
+        final Set<Trigger> triggers = new HashSet<>();
+        for (int i = 0; i < TRIGGERS_IN_FLIGHT; i++) {
+            triggers.add(getCronTrigger("trigger" + i, "lockTest", job.getKey()));
+        }
+        final CompletableFuture<Void> storing = new CompletableFuture<>();
+        final Thread thread = new Thread(() -> {
+            try {
+                store.storeJobsAndTriggers(Map.of(job, triggers), false);
+                storing.complete(null);
+            } catch (Throwable e) {
+                storing.completeExceptionally(e);
+            }
+        });
+        thread.start();
+        final long deadline = System.currentTimeMillis() + 5_000L;
+        while (!jedis.exists(schema.lockKey())) {
+            assertTrue(System.currentTimeMillis() < deadline, "the store never took its lock");
+            Thread.onSpinWait();
+        }
+
+        // As Quartz's shutdown(false) does
+        thread.interrupt();
+        store.shutdown();
+
+        assertEquals(TRIGGERS_IN_FLIGHT, (long) jedis.scard(schema.triggersSet()), "the store shut down mid-operation");
+        assertFalse(jedis.exists(schema.lockKey()), "the store's lock outlived it");
+        storing.get(10, TimeUnit.SECONDS);
     }
 
     /**
