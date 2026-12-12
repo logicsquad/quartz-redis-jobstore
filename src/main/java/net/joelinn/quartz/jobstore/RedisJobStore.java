@@ -18,12 +18,18 @@ package net.joelinn.quartz.jobstore;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import net.joelinn.quartz.jobstore.mixin.BaseCalendarMixin;
+import net.joelinn.quartz.jobstore.mixin.CronCalendarMixin;
 import net.joelinn.quartz.jobstore.mixin.CronTriggerMixin;
+import net.joelinn.quartz.jobstore.mixin.DailyCalendarMixin;
 import net.joelinn.quartz.jobstore.mixin.HolidayCalendarMixin;
 import net.joelinn.quartz.jobstore.mixin.JobDetailMixin;
 import net.joelinn.quartz.jobstore.mixin.TriggerMixin;
 import org.quartz.Calendar;
 import org.quartz.*;
+import org.quartz.impl.calendar.BaseCalendar;
+import org.quartz.impl.calendar.CronCalendar;
+import org.quartz.impl.calendar.DailyCalendar;
 import org.quartz.impl.calendar.HolidayCalendar;
 import org.quartz.impl.matchers.GroupMatcher;
 import org.quartz.spi.*;
@@ -308,6 +314,9 @@ public class RedisJobStore implements JobStore {
                 .addMixIn(CronTrigger.class, CronTriggerMixin.class)
                 .addMixIn(SimpleTrigger.class, TriggerMixin.class)
                 .addMixIn(JobDetail.class, JobDetailMixin.class)
+                .addMixIn(BaseCalendar.class, BaseCalendarMixin.class)
+                .addMixIn(CronCalendar.class, CronCalendarMixin.class)
+                .addMixIn(DailyCalendar.class, DailyCalendarMixin.class)
                 .addMixIn(HolidayCalendar.class, HolidayCalendarMixin.class)
                 .setSerializationInclusion(JsonInclude.Include.NON_NULL);
 

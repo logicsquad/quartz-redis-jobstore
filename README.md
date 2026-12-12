@@ -248,11 +248,10 @@ jobs as it starts.
 * **Triggers.** Only `SimpleTrigger` and `CronTrigger` can be stored.
   Storing any other, such as a `CalendarIntervalTrigger` or a
   `DailyTimeIntervalTrigger`, fails.
-* **Calendars.** `AnnualCalendar`, `HolidayCalendar`, `MonthlyCalendar`
-  and `WeeklyCalendar` can be stored without a base calendar. Any other,
-  such as a `CronCalendar` or a `DailyCalendar`, or any calendar with a
-  base calendar, is stored, but reading it back fails, and so does
-  firing a trigger that uses it.
+* **Calendars.** Each of Quartz's calendars can be stored, on base
+  calendars too, but an `AnnualCalendar` stores each excluded day as an
+  instant, and reads it back as that instant's date in UTC. So a day
+  given as midnight in a time zone ahead of UTC moves back a day.
 * **Job data.** Each value in a job's or a trigger's `JobDataMap` is
   stored as its `toString()`, and read back as a `String`. A `null`
   value isn't stored. As with the `useProperties` setting of Quartz's

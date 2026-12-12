@@ -19,25 +19,39 @@ package net.joelinn.quartz;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import net.joelinn.quartz.jobstore.RedisTriggerState;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.quartz.Calendar;
 import org.quartz.CronScheduleBuilder;
 import org.quartz.JobBuilder;
 import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
+import org.quartz.SimpleScheduleBuilder;
 import org.quartz.Trigger;
 import org.quartz.Trigger.CompletedExecutionInstruction;
 import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
+import org.quartz.impl.calendar.BaseCalendar;
+import org.quartz.impl.calendar.CronCalendar;
+import org.quartz.impl.calendar.DailyCalendar;
 import org.quartz.impl.calendar.HolidayCalendar;
+import org.quartz.impl.calendar.MonthlyCalendar;
+import org.quartz.impl.calendar.WeeklyCalendar;
 import org.quartz.impl.triggers.CronTriggerImpl;
 import org.quartz.spi.OperableTrigger;
+import org.quartz.spi.TriggerFiredBundle;
 import org.quartz.spi.TriggerFiredResult;
 
+import java.text.ParseException;
+import java.time.Instant;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
+import java.util.stream.Stream;
 
 import static org.hamcrest.CoreMatchers.*;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -61,6 +75,23 @@ public class StoreCalendarTest extends BaseTest{
     private static final String OTHER_CALENDAR = "otherCalendar";
 
     private static final String HOLIDAYS = "holidays";
+
+    private static final TimeZone ADELAIDE = TimeZone.getTimeZone("Australia/Adelaide");
+
+    /** The start of the times at which {@link #assertBehavesTheSame(Calendar, Calendar)} compares calendars */
+    private static final long FROM = Instant.parse("2027-01-01T00:00:00Z").toEpochMilli();
+
+    /** The end of the times at which {@link #assertBehavesTheSame(Calendar, Calendar)} compares calendars */
+    private static final long TO = Instant.parse("2028-02-01T00:00:00Z").toEpochMilli();
+
+    /** What 2.0 stored for a cron calendar: the expression as an object, which 2.0 couldn't read back */
+    private static final String CRON_CALENDAR_STORED_BY_2_0 = """
+            {"description":"Weekday mornings","timeZone":"Australia/Adelaide","cronExpression":\
+            {"cronExpression":"* 0-29 9 ? * MON-FRI","timeZone":"Australia/Adelaide","expressionSummary":\
+            "seconds: *\\nminutes: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29\\n\
+            hours: 9\\ndaysOfMonth: ?\\nnearestWeekdays: \\nmonths: *\\ndaysOfWeek: 2,3,4,5,6\\n\
+            lastDayOfWeek: false\\nNthDayOfWeek: 0\\nyears: *\\n"}}\
+            """;
 
     @Test
     public void storeCalendar() throws Exception {
@@ -410,5 +441,137 @@ public class StoreCalendarTest extends BaseTest{
         assertThat(retrieved, instanceOf(HolidayCalendar.class));
         HolidayCalendar retrievedHoliday = (HolidayCalendar) retrieved;
         assertThat(retrievedHoliday.getExcludedDates(), hasItem(excludedDate));
+    }
+
+    /**
+     * Gives a calendar of each kind Quartz has, but {@link org.quartz.impl.calendar.AnnualCalendar}, and some on base
+     * calendars. An annual calendar is left out until its excluded days are read back as they're stored in a time zone
+     * ahead of UTC (#49).
+     */
+    static Stream<Named<Calendar>> calendars() throws ParseException {
+        final BaseCalendar base = new BaseCalendar(ADELAIDE);
+        base.setDescription("Everything");
+
+        final HolidayCalendar holidays = new HolidayCalendar(ADELAIDE);
+        holidays.setDescription("Public holidays");
+        holidays.addExcludedDate(Date.from(Instant.parse("2027-03-08T00:00:00Z")));
+        holidays.addExcludedDate(Date.from(Instant.parse("2027-12-25T00:00:00Z")));
+
+        final CronCalendar cron = new CronCalendar("* 0-29 9 ? * MON-FRI");
+        cron.setTimeZone(ADELAIDE);
+        cron.setDescription("Not weekday mornings");
+
+        final DailyCalendar daily = new DailyCalendar(8, 0, 0, 0, 17, 0, 30, 500);
+        daily.setTimeZone(ADELAIDE);
+        daily.setInvertTimeRange(true);
+        daily.setDescription("Office hours");
+
+        final HolidayCalendar holidaysOnWeekdays = new HolidayCalendar(weekdays(), ADELAIDE);
+        holidaysOnWeekdays.setDescription("Working days");
+        holidaysOnWeekdays.addExcludedDate(Date.from(Instant.parse("2027-01-26T00:00:00Z")));
+
+        final DailyCalendar dailyOnMonthly = new DailyCalendar(notTheFifteenth(), 9, 0, 0, 0, 12, 0, 0, 0);
+        dailyOnMonthly.setTimeZone(ADELAIDE);
+        final CronCalendar cronOnDailyOnMonthly = new CronCalendar(dailyOnMonthly, "* * 15-16 ? * WED", ADELAIDE);
+        cronOnDailyOnMonthly.setDescription("Three deep");
+
+        return Stream.of(
+                Named.of("BaseCalendar", base),
+                Named.of("HolidayCalendar", holidays),
+                Named.of("MonthlyCalendar", notTheFifteenth()),
+                Named.of("WeeklyCalendar", weekdays()),
+                Named.of("CronCalendar", cron),
+                Named.of("DailyCalendar", daily),
+                Named.of("HolidayCalendar on a WeeklyCalendar", holidaysOnWeekdays),
+                Named.of("CronCalendar on a DailyCalendar on a MonthlyCalendar", cronOnDailyOnMonthly));
+    }
+
+    private static WeeklyCalendar weekdays() {
+        final WeeklyCalendar weekdays = new WeeklyCalendar(null, ADELAIDE);
+        weekdays.setDescription("Weekdays");
+        return weekdays;
+    }
+
+    private static MonthlyCalendar notTheFifteenth() {
+        final MonthlyCalendar monthly = new MonthlyCalendar(ADELAIDE);
+        monthly.setDayExcluded(15, true);
+        monthly.setDescription("Not the fifteenth");
+        return monthly;
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("calendars")
+    public void aCalendarReadsBackAsItWasStored(final Calendar calendar) throws Exception {
+        jobStore.storeCalendar(CALENDAR, calendar, false, false);
+
+        assertBehavesTheSame(calendar, jobStore.retrieveCalendar(CALENDAR));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("calendars")
+    public void aTriggerOnACalendarFires(final Calendar calendar) throws Exception {
+        jobStore.storeCalendar(CALENDAR, calendar, false, false);
+        final JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+        final OperableTrigger trigger = (OperableTrigger) TriggerBuilder.newTrigger()
+                .withIdentity("trigger1", "group1")
+                .forJob(job)
+                .withSchedule(SimpleScheduleBuilder.repeatHourlyForever())
+                .modifiedByCalendar(CALENDAR)
+                .build();
+        trigger.computeFirstFireTime(calendar);
+        jobStore.storeTrigger(trigger, false);
+
+        final List<OperableTrigger> acquired = jobStore.acquireNextTriggers(trigger.getNextFireTime().getTime(), 1, 0);
+        assertThat(acquired, hasSize(1));
+        final List<TriggerFiredResult> results = jobStore.triggersFired(acquired);
+
+        assertThat(results, hasSize(1));
+        final TriggerFiredBundle bundle = results.get(0).getTriggerFiredBundle();
+        assertThat(bundle, notNullValue());
+        assertThat(bundle.getCalendar(), instanceOf(calendar.getClass()));
+    }
+
+    @Test
+    public void aCronCalendarStoredBy20ReadsBack() throws Exception {
+        final String calendarHashKey = schema.calendarHashKey(CALENDAR);
+        jedis.hset(calendarHashKey, Map.of(
+                "calendar_class", CronCalendar.class.getName(),
+                "calendar_json", CRON_CALENDAR_STORED_BY_2_0));
+        jedis.sadd(schema.calendarsSet(), calendarHashKey);
+
+        final CronCalendar calendar = (CronCalendar) jobStore.retrieveCalendar(CALENDAR);
+
+        assertEquals("* 0-29 9 ? * MON-FRI", calendar.getCronExpression().getCronExpression());
+        assertEquals(ADELAIDE, calendar.getTimeZone());
+        assertEquals("Weekday mornings", calendar.getDescription());
+    }
+
+    /**
+     * Asserts that the calendars, and their base calendars, are of the same class, with the same description and time
+     * zone, and that they include the same times.
+     */
+    private static void assertBehavesTheSame(final Calendar expected, final Calendar actual) {
+        assertThat(actual, notNullValue());
+        assertEquals(expected.getClass(), actual.getClass());
+        assertEquals(expected.getDescription(), actual.getDescription());
+        if (expected instanceof BaseCalendar) {
+            assertEquals(((BaseCalendar) expected).getTimeZone(), ((BaseCalendar) actual).getTimeZone());
+        }
+        if (expected.getBaseCalendar() == null) {
+            assertThat(actual.getBaseCalendar(), nullValue());
+        } else {
+            assertBehavesTheSame(expected.getBaseCalendar(), actual.getBaseCalendar());
+        }
+        int sample = 0;
+        for (long time = FROM; time < TO; time += 13 * 60_000L, sample++) {
+            if (expected.isTimeIncluded(time) != actual.isTimeIncluded(time)) {
+                fail(expected.getDescription() + " differs at " + Instant.ofEpochMilli(time));
+            }
+            if (sample % 97 == 0 && expected.getNextIncludedTime(time) != actual.getNextIncludedTime(time)) {
+                fail(expected.getDescription() + " gives a different next included time after "
+                        + Instant.ofEpochMilli(time));
+            }
+        }
     }
 }
