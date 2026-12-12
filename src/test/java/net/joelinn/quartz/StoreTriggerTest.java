@@ -18,7 +18,6 @@ package net.joelinn.quartz;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import net.joelinn.quartz.jobstore.RedisJobStoreSchema;
-import net.joelinn.quartz.jobstore.RedisClusterStorage;
 import net.joelinn.quartz.jobstore.RedisStorage;
 import net.joelinn.quartz.jobstore.RedisTriggerState;
 import org.hamcrest.MatcherAssert;
@@ -31,7 +30,7 @@ import org.quartz.spi.OperableTrigger;
 import org.quartz.spi.SchedulerSignaler;
 import org.quartz.spi.TriggerFiredResult;
 import redis.clients.jedis.HostAndPort;
-import redis.clients.jedis.JedisCluster;
+import redis.clients.jedis.RedisClusterClient;
 
 import java.util.*;
 
@@ -820,19 +819,17 @@ public class StoreTriggerTest extends BaseTest{
     /**
      * Sets a trigger's state as the store's own storage does for the server in use.
      */
-    // JedisCluster is deprecated in favour of RedisClusterClient, and the store still uses it
-    @SuppressWarnings("deprecation")
     private void setTriggerState(final RedisTriggerState state, final double score, final TriggerKey triggerKey) throws JobPersistenceException {
-        final SchedulerSignaler signaler = mock(SchedulerSignaler.class);
+        final RedisStorage storage = new RedisStorage(new RedisJobStoreSchema(), new ObjectMapper(),
+                mock(SchedulerSignaler.class), "scheduler1", 2000);
         final String triggerHashKey = schema.triggerHashKey(triggerKey);
         if (mode == TestRedisServer.Mode.CLUSTER) {
-            try (JedisCluster cluster = new JedisCluster(new HostAndPort(host, port))) {
-                new RedisClusterStorage(new RedisJobStoreSchema(), new ObjectMapper(), signaler, "scheduler1", 2000)
-                        .setTriggerState(state, score, triggerHashKey, cluster);
+            try (RedisClusterClient cluster = RedisClusterClient.builder()
+                    .nodes(Set.of(new HostAndPort(host, port))).build()) {
+                storage.setTriggerState(state, score, triggerHashKey, cluster);
             }
         } else {
-            new RedisStorage(new RedisJobStoreSchema(), new ObjectMapper(), signaler, "scheduler1", 2000)
-                    .setTriggerState(state, score, triggerHashKey, jedis);
+            storage.setTriggerState(state, score, triggerHashKey, jedis);
         }
     }
 }

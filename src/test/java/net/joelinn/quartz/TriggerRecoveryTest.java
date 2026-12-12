@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.quartz.JobDetail;
 import org.quartz.SchedulerConfigException;
 import org.quartz.Trigger;
+import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
 import org.quartz.impl.triggers.CronTriggerImpl;
 import org.quartz.spi.OperableTrigger;
@@ -88,6 +89,31 @@ public class TriggerRecoveryTest extends BaseTest {
         lapse(FIRST);
 
         assertThat(acquire(other), contains(trigger.getKey()));
+    }
+
+    /**
+     * A trigger that has fired for the last time has no state, as no scheduler then holds it. The single-node storage
+     * left a non-concurrent job's in ACQUIRED, so once the scheduler that fired it lapsed it was released, and fired
+     * again.
+     */
+    @Test
+    public void aLapsedSchedulersLastFiringOfANonConcurrentJobIsntFiredAgain() throws Exception {
+        final RedisJobStore other = newStore("other");
+        assertThat(acquire(other), empty());
+        final JobDetail job = getJobDetail("nonConcurrentJob", "group").getJobBuilder()
+                .ofType(TestJobNonConcurrent.class).build();
+        final OperableTrigger trigger = (OperableTrigger) TriggerBuilder.newTrigger()
+                .withIdentity("once", "group").forJob(job).startNow().build();
+        trigger.computeFirstFireTime(null);
+        storeJobAndTriggers(job, trigger);
+        final List<OperableTrigger> acquired = jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+        assertThat(acquired, hasSize(1));
+        assertThat(jobStore.triggersFired(acquired), hasSize(1));
+        assertFalse(isIn(RedisTriggerState.ACQUIRED, trigger), "the trigger is still held");
+
+        lapse(FIRST);
+
+        assertThat(acquire(other), empty());
     }
 
     @Test

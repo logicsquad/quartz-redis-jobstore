@@ -29,23 +29,32 @@ import org.quartz.spi.TriggerFiredBundle;
 import org.quartz.spi.TriggerFiredResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import redis.clients.jedis.AbstractPipeline;
+import redis.clients.jedis.AbstractTransaction;
 import redis.clients.jedis.Jedis;
-import redis.clients.jedis.Pipeline;
+import redis.clients.jedis.JedisCluster;
+import redis.clients.jedis.RedisClusterClient;
 import redis.clients.jedis.Response;
-import redis.clients.jedis.Transaction;
+import redis.clients.jedis.UnifiedJedis;
+import redis.clients.jedis.commands.JedisCommands;
 
 import java.util.*;
 
 /**
+ * Keeps the store's jobs, triggers and calendars in Redis: in a single node, reached directly or through Sentinel, or
+ * in a cluster. On a single node, commands that don't wait on each other's replies are sent together in a pipeline, and
+ * a trigger's state is set in a transaction. A cluster's client sends each command on its own, and can't run a
+ * transaction across the keys of a trigger's states, which are in different slots.
+ * <p>
  * Joe Linn
  * 8/22/2015
  */
-public class RedisStorage extends AbstractRedisStorage<Jedis> {
+public class RedisStorage extends AbstractRedisStorage<JedisCommands> {
     private static final Logger logger = LoggerFactory.getLogger(RedisStorage.class);
 
     /**
-     * Creates storage that keeps the store's jobs, triggers and calendars in a single node, reached directly or
-     * through Sentinel.
+     * Creates storage that keeps the store's jobs, triggers and calendars in Redis: in a single node, reached directly
+     * or through Sentinel, or in a cluster.
      * @param redisSchema the schema, which gives the store's keys
      * @param mapper converts jobs, triggers and calendars to and from their stored form
      * @param signaler tells the scheduler of misfires, and of triggers that will fire no more
@@ -56,6 +65,29 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         super(redisSchema, mapper, signaler, schedulerInstanceId, lockTimeout);
     }
 
+    /**
+     * Starts a batch of commands: a pipeline on a single node, and on a cluster, commands sent as they're given. A
+     * cluster's pipeline doesn't follow a slot that moves, as its client does for a command sent on its own, and reads
+     * from several nodes on threads that it starts for each pipeline.
+     * @param jedis a connection, or a client that lends one for each command
+     * @return the batch, which sends its commands and reads their replies when it's closed
+     */
+    private static Batch batch(JedisCommands jedis) {
+        if (jedis instanceof Jedis) {
+            return new PipelinedBatch(((Jedis) jedis).pipelined());
+        }
+        if (jedis instanceof UnifiedJedis && !isCluster(jedis)) {
+            return new PipelinedBatch(((UnifiedJedis) jedis).pipelined());
+        }
+        return new DirectBatch(jedis);
+    }
+
+    // jedis deprecates JedisCluster in favour of RedisClusterClient, and the store still takes one until 3.0
+    @SuppressWarnings("deprecation")
+    private static boolean isCluster(JedisCommands jedis) {
+        return jedis instanceof RedisClusterClient || jedis instanceof JedisCluster;
+    }
+
 
     /**
      * Remove the given job from Redis
@@ -64,31 +96,34 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @return true if the job was removed; false if it did not exist
      */
     @Override
-    public boolean removeJob(JobKey jobKey, Jedis jedis) throws JobPersistenceException {
+    public boolean removeJob(JobKey jobKey, JedisCommands jedis) throws JobPersistenceException {
         final String jobHashKey = redisSchema.jobHashKey(jobKey);
         final String jobBlockedKey = redisSchema.jobBlockedKey(jobKey);
         final String jobDataMapHashKey = redisSchema.jobDataMapHashKey(jobKey);
         final String jobGroupSetKey = redisSchema.jobGroupSetKey(jobKey);
         final String jobTriggerSetKey = redisSchema.jobTriggersSetKey(jobKey);
 
-        Pipeline pipe = jedis.pipelined();
-        // remove the job and any associated data
-        Response<Long> delJobHashKeyResponse = pipe.del(jobHashKey);
-        // remove the blocked job key
-        pipe.del(jobBlockedKey);
-        // remove the job's data map
-        pipe.del(jobDataMapHashKey);
-        // remove the job from the set of all jobs
-        pipe.srem(redisSchema.jobsSet(), jobHashKey);
-        // remove the job from the set of blocked jobs
-        pipe.srem(redisSchema.blockedJobsSet(), jobHashKey);
-        // remove the job from its group
-        pipe.srem(jobGroupSetKey, jobHashKey);
-        // retrieve the keys for all triggers associated with this job, then delete that set
-        Response<Set<String>> jobTriggerSetResponse = pipe.smembers(jobTriggerSetKey);
-        pipe.del(jobTriggerSetKey);
-        Response<Long> jobGroupSetSizeResponse = pipe.scard(jobGroupSetKey);
-        pipe.sync();
+        final Response<Long> delJobHashKeyResponse;
+        final Response<Set<String>> jobTriggerSetResponse;
+        final Response<Long> jobGroupSetSizeResponse;
+        try (Batch pipe = batch(jedis)) {
+            // remove the job and any associated data
+            delJobHashKeyResponse = pipe.del(jobHashKey);
+            // remove the blocked job key
+            pipe.del(jobBlockedKey);
+            // remove the job's data map
+            pipe.del(jobDataMapHashKey);
+            // remove the job from the set of all jobs
+            pipe.srem(redisSchema.jobsSet(), jobHashKey);
+            // remove the job from the set of blocked jobs
+            pipe.srem(redisSchema.blockedJobsSet(), jobHashKey);
+            // remove the job from its group
+            pipe.srem(jobGroupSetKey, jobHashKey);
+            // retrieve the keys for all triggers associated with this job, then delete that set
+            jobTriggerSetResponse = pipe.smembers(jobTriggerSetKey);
+            pipe.del(jobTriggerSetKey);
+            jobGroupSetSizeResponse = pipe.scard(jobGroupSetKey);
+        }
         if(jobGroupSetSizeResponse.get() == 0){
             // The group now contains no jobs. Remove it from the set of all job groups.
             jedis.srem(redisSchema.jobGroupsSet(), jobGroupSetKey);
@@ -109,7 +144,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @return true if the trigger was found and removed
      */
     @Override
-    protected boolean removeTrigger(TriggerKey triggerKey, boolean removeNonDurableJob, Jedis jedis) throws JobPersistenceException {
+    protected boolean removeTrigger(TriggerKey triggerKey, boolean removeNonDurableJob, JedisCommands jedis) throws JobPersistenceException {
         final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
         final String triggerGroupSetKey = redisSchema.triggerGroupSetKey(triggerKey);
 
@@ -122,14 +157,14 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         final String jobHashKey = redisSchema.jobHashKey(trigger.getJobKey());
         final String jobTriggerSetKey = redisSchema.jobTriggersSetKey(trigger.getJobKey());
 
-        Pipeline pipe = jedis.pipelined();
-        // remove the trigger from the set of all triggers
-        pipe.srem(redisSchema.triggersSet(), triggerHashKey);
-        // remove the trigger from its trigger group set
-        pipe.srem(triggerGroupSetKey, triggerHashKey);
-        // remove the trigger from the associated job's trigger set
-        pipe.srem(jobTriggerSetKey, triggerHashKey);
-        pipe.sync();
+        try (Batch pipe = batch(jedis)) {
+            // remove the trigger from the set of all triggers
+            pipe.srem(redisSchema.triggersSet(), triggerHashKey);
+            // remove the trigger from its trigger group set
+            pipe.srem(triggerGroupSetKey, triggerHashKey);
+            // remove the trigger from the associated job's trigger set
+            pipe.srem(jobTriggerSetKey, triggerHashKey);
+        }
 
         if(jedis.scard(triggerGroupSetKey) == 0){
             // The trigger group set is empty. Remove the trigger group from the set of trigger groups.
@@ -137,10 +172,12 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         }
 
         if(removeNonDurableJob){
-            pipe = jedis.pipelined();
-            Response<Long> jobTriggerSetKeySizeResponse = pipe.scard(jobTriggerSetKey);
-            Response<Boolean> jobExistsResponse = pipe.exists(jobHashKey);
-            pipe.sync();
+            final Response<Long> jobTriggerSetKeySizeResponse;
+            final Response<Boolean> jobExistsResponse;
+            try (Batch pipe = batch(jedis)) {
+                jobTriggerSetKeySizeResponse = pipe.scard(jobTriggerSetKey);
+                jobExistsResponse = pipe.exists(jobHashKey);
+            }
             if(jobTriggerSetKeySizeResponse.get() == 0 && jobExistsResponse.get()){
                 JobDetail job = retrieveJob(trigger.getJobKey(), jedis);
                 if(!job.isDurable()){
@@ -166,8 +203,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @throws org.quartz.ObjectAlreadyExistsException if the job exists, and isn't to be replaced
      */
     @Override
-    @SuppressWarnings("unchecked")
-    public void storeJob(JobDetail jobDetail, boolean replaceExisting, Jedis jedis) throws ObjectAlreadyExistsException {
+    public void storeJob(JobDetail jobDetail, boolean replaceExisting, JedisCommands jedis) throws ObjectAlreadyExistsException {
         final String jobHashKey = redisSchema.jobHashKey(jobDetail.getKey());
         final String jobDataMapHashKey = redisSchema.jobDataMapHashKey(jobDetail.getKey());
         final String jobGroupSetKey = redisSchema.jobGroupSetKey(jobDetail.getKey());
@@ -176,19 +212,22 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
             throw new ObjectAlreadyExistsException(jobDetail);
         }
 
-        Pipeline pipe = jedis.pipelined();
-        // the job replaced goes entirely, so that a field the new job leaves out, such as its description, isn't kept
-        pipe.del(jobHashKey);
-        pipe.hset(jobHashKey, (Map<String, String>) mapper.convertValue(jobDetail, new TypeReference<HashMap<String, String>>() {}));
-        pipe.del(jobDataMapHashKey);
-        if(jobDetail.getJobDataMap() != null && !jobDetail.getJobDataMap().isEmpty()){
-            pipe.hset(jobDataMapHashKey, getStringDataMap(jobDetail.getJobDataMap()));
-        }
+        final Map<String, String> jobMap =
+                mapper.convertValue(jobDetail, new TypeReference<HashMap<String, String>>() {});
+        try (Batch pipe = batch(jedis)) {
+            // the job replaced goes entirely, so that a field the new job leaves out, such as its description, isn't
+            // kept
+            pipe.del(jobHashKey);
+            pipe.hset(jobHashKey, jobMap);
+            pipe.del(jobDataMapHashKey);
+            if(jobDetail.getJobDataMap() != null && !jobDetail.getJobDataMap().isEmpty()){
+                pipe.hset(jobDataMapHashKey, getStringDataMap(jobDetail.getJobDataMap()));
+            }
 
-        pipe.sadd(redisSchema.jobsSet(), jobHashKey);
-        pipe.sadd(redisSchema.jobGroupsSet(), jobGroupSetKey);
-        pipe.sadd(jobGroupSetKey, jobHashKey);
-        pipe.sync();
+            pipe.sadd(redisSchema.jobsSet(), jobHashKey);
+            pipe.sadd(redisSchema.jobGroupsSet(), jobGroupSetKey);
+            pipe.sadd(jobGroupSetKey, jobHashKey);
+        }
     }
 
     /**
@@ -200,7 +239,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @throws ObjectAlreadyExistsException if the trigger exists, and isn't to be replaced
      */
     @Override
-    public void storeTrigger(OperableTrigger trigger, boolean replaceExisting, Jedis jedis) throws JobPersistenceException {
+    public void storeTrigger(OperableTrigger trigger, boolean replaceExisting, JedisCommands jedis) throws JobPersistenceException {
         final String triggerHashKey = redisSchema.triggerHashKey(trigger.getKey());
         final String triggerGroupSetKey = redisSchema.triggerGroupSetKey(trigger.getKey());
         final String jobTriggerSetKey = redisSchema.jobTriggersSetKey(trigger.getJobKey());
@@ -221,28 +260,31 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         Map<String, String> triggerMap = mapper.convertValue(trigger, new TypeReference<HashMap<String, String>>() {});
         triggerMap.put(TRIGGER_CLASS, trigger.getClass().getName());
 
-        Pipeline pipe = jedis.pipelined();
-        pipe.hset(triggerHashKey, triggerMap);
-        pipe.sadd(redisSchema.triggersSet(), triggerHashKey);
-        pipe.sadd(redisSchema.triggerGroupsSet(), triggerGroupSetKey);
-        pipe.sadd(triggerGroupSetKey, triggerHashKey);
-        pipe.sadd(jobTriggerSetKey, triggerHashKey);
-        if(trigger.getCalendarName() != null && !trigger.getCalendarName().isEmpty()){
-            final String calendarTriggersSetKey = redisSchema.calendarTriggersSetKey(trigger.getCalendarName());
-            pipe.sadd(calendarTriggersSetKey, triggerHashKey);
+        try (Batch pipe = batch(jedis)) {
+            pipe.hset(triggerHashKey, triggerMap);
+            pipe.sadd(redisSchema.triggersSet(), triggerHashKey);
+            pipe.sadd(redisSchema.triggerGroupsSet(), triggerGroupSetKey);
+            pipe.sadd(triggerGroupSetKey, triggerHashKey);
+            pipe.sadd(jobTriggerSetKey, triggerHashKey);
+            if(trigger.getCalendarName() != null && !trigger.getCalendarName().isEmpty()){
+                final String calendarTriggersSetKey = redisSchema.calendarTriggersSetKey(trigger.getCalendarName());
+                pipe.sadd(calendarTriggersSetKey, triggerHashKey);
+            }
+            // job data left under the key by a trigger removed with its job (#33) isn't the new trigger's
+            final String triggerDataMapHashKey = redisSchema.triggerDataMapHashKey(trigger.getKey());
+            pipe.del(triggerDataMapHashKey);
+            if (trigger.getJobDataMap() != null && !trigger.getJobDataMap().isEmpty()) {
+                pipe.hset(triggerDataMapHashKey, getStringDataMap(trigger.getJobDataMap()));
+            }
         }
-        // job data left under the key by a trigger removed with its job (#33) isn't the new trigger's
-        final String triggerDataMapHashKey = redisSchema.triggerDataMapHashKey(trigger.getKey());
-        pipe.del(triggerDataMapHashKey);
-        if (trigger.getJobDataMap() != null && !trigger.getJobDataMap().isEmpty()) {
-            pipe.hset(triggerDataMapHashKey, getStringDataMap(trigger.getJobDataMap()));
-        }
-        pipe.sync();
 
-        pipe = jedis.pipelined();
-        Response<Boolean> triggerPausedResponse = pipe.sismember(redisSchema.pausedTriggerGroupsSet(), triggerGroupSetKey);
-        Response<Boolean> jobPausedResponse = pipe.sismember(redisSchema.pausedJobGroupsSet(), redisSchema.jobGroupSetKey(trigger.getJobKey()));
-        pipe.sync();
+        final Response<Boolean> triggerPausedResponse;
+        final Response<Boolean> jobPausedResponse;
+        try (Batch pipe = batch(jedis)) {
+            triggerPausedResponse = pipe.sismember(redisSchema.pausedTriggerGroupsSet(), triggerGroupSetKey);
+            jobPausedResponse = pipe.sismember(redisSchema.pausedJobGroupsSet(),
+                    redisSchema.jobGroupSetKey(trigger.getJobKey()));
+        }
         final String jobHashKey = redisSchema.jobHashKey(trigger.getJobKey());
         final long nextFireTime = trigger.getNextFireTime() != null ? trigger.getNextFireTime().getTime() : -1;
         if (triggerPausedResponse.get() || jobPausedResponse.get()){
@@ -263,7 +305,8 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
     /**
      * Set a trigger's state in one transaction: remove the trigger from every state set and its lock, and add it to
      * the given state's set. Done in two steps, as {@link AbstractRedisStorage#setTriggerState} does it, a connection
-     * lost between them left the trigger in no state, so it never fired again.
+     * lost between them left the trigger in no state, so it never fired again. A cluster can't run the transaction, as
+     * the state sets' keys are in different slots, so there it's still done in two steps.
      * @param state the new state to be set
      * @param score the trigger's next fire time
      * @param triggerHashKey the trigger hash key
@@ -272,18 +315,38 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @throws JobPersistenceException if the set operation fails
      */
     @Override
-    public boolean setTriggerState(final RedisTriggerState state, final double score, final String triggerHashKey, Jedis jedis) throws JobPersistenceException {
+    public boolean setTriggerState(final RedisTriggerState state, final double score, final String triggerHashKey, JedisCommands jedis) throws JobPersistenceException {
         if (state == null) {
             return false;
         }
-        final Transaction transaction = jedis.multi();
-        for (RedisTriggerState oldState : RedisTriggerState.values()) {
-            transaction.zrem(redisSchema.triggerStateKey(oldState), triggerHashKey);
+        final Response<Long> added;
+        try (AbstractTransaction transaction = multi(jedis)) {
+            if (transaction == null) {
+                return super.setTriggerState(state, score, triggerHashKey, jedis);
+            }
+            for (RedisTriggerState oldState : RedisTriggerState.values()) {
+                transaction.zrem(redisSchema.triggerStateKey(oldState), triggerHashKey);
+            }
+            transaction.del(redisSchema.triggerLockKey(redisSchema.triggerKey(triggerHashKey)));
+            added = transaction.zadd(redisSchema.triggerStateKey(state), score, triggerHashKey);
+            transaction.exec();
         }
-        transaction.del(redisSchema.triggerLockKey(redisSchema.triggerKey(triggerHashKey)));
-        final Response<Long> added = transaction.zadd(redisSchema.triggerStateKey(state), score, triggerHashKey);
-        transaction.exec();
         return added.get() == 1;
+    }
+
+    /**
+     * Starts a transaction, on the connection or on one the client lends for it.
+     * @param jedis a connection, or a client that lends one for each command
+     * @return the transaction, or {@code null} on a cluster, which can't run one across the keys of a trigger's states
+     */
+    private static AbstractTransaction multi(JedisCommands jedis) {
+        if (jedis instanceof Jedis) {
+            return ((Jedis) jedis).multi();
+        }
+        if (jedis instanceof UnifiedJedis && !isCluster(jedis)) {
+            return ((UnifiedJedis) jedis).multi();
+        }
+        return null;
     }
 
     /**
@@ -294,14 +357,14 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @throws org.quartz.JobPersistenceException if the unset operation failed
      */
     @Override
-    public boolean unsetTriggerState(final String triggerHashKey, Jedis jedis) throws JobPersistenceException {
+    public boolean unsetTriggerState(final String triggerHashKey, JedisCommands jedis) throws JobPersistenceException {
         boolean removed = false;
-        Pipeline pipe = jedis.pipelined();
         List<Response<Long>> responses = new ArrayList<>(RedisTriggerState.values().length);
-        for (RedisTriggerState state : RedisTriggerState.values()) {
-            responses.add(pipe.zrem(redisSchema.triggerStateKey(state), triggerHashKey));
+        try (Batch pipe = batch(jedis)) {
+            for (RedisTriggerState state : RedisTriggerState.values()) {
+                responses.add(pipe.zrem(redisSchema.triggerStateKey(state), triggerHashKey));
+            }
         }
-        pipe.sync();
         for (Response<Long> response : responses) {
             removed = response.get() == 1;
             if(removed){
@@ -323,7 +386,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * converted to JSON, or a trigger on it couldn't be read
      */
     @Override
-    public void storeCalendar(String name, Calendar calendar, boolean replaceExisting, boolean updateTriggers, Jedis jedis) throws JobPersistenceException{
+    public void storeCalendar(String name, Calendar calendar, boolean replaceExisting, boolean updateTriggers, JedisCommands jedis) throws JobPersistenceException{
         final String calendarHashKey = redisSchema.calendarHashKey(name);
         if(!replaceExisting && jedis.exists(calendarHashKey)){
             throw new ObjectAlreadyExistsException(String.format("Calendar with key %s already exists.", calendarHashKey));
@@ -336,10 +399,10 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
             throw new JobPersistenceException("Unable to serialize calendar.", e);
         }
 
-        Pipeline pipe = jedis.pipelined();
-        pipe.hset(calendarHashKey, calendarMap);
-        pipe.sadd(redisSchema.calendarsSet(), calendarHashKey);
-        pipe.sync();
+        try (Batch pipe = batch(jedis)) {
+            pipe.hset(calendarHashKey, calendarMap);
+            pipe.sadd(redisSchema.calendarsSet(), calendarHashKey);
+        }
 
         if(updateTriggers){
             updateTriggersOnCalendar(name, calendar, jedis);
@@ -353,15 +416,16 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @return true if a calendar with the given name was found and removed
      */
     @Override
-    public boolean removeCalendar(String calendarName, Jedis jedis) throws JobPersistenceException {
+    public boolean removeCalendar(String calendarName, JedisCommands jedis) throws JobPersistenceException {
         if(!triggersOnCalendar(calendarName, jedis).isEmpty()){
             throw new JobPersistenceException(String.format("There are triggers pointing to calendar %s, so it cannot be removed.", calendarName));
         }
         final String calendarHashKey = redisSchema.calendarHashKey(calendarName);
-        Pipeline pipe = jedis.pipelined();
-        Response<Long> deleteResponse = pipe.del(calendarHashKey);
-        pipe.srem(redisSchema.calendarsSet(), calendarHashKey);
-        pipe.sync();
+        final Response<Long> deleteResponse;
+        try (Batch pipe = batch(jedis)) {
+            deleteResponse = pipe.del(calendarHashKey);
+            pipe.srem(redisSchema.calendarsSet(), calendarHashKey);
+        }
 
         return deleteResponse.get() == 1;
     }
@@ -373,7 +437,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @return the set of all JobKeys which have the given group name
      */
     @Override
-    public Set<JobKey> getJobKeys(GroupMatcher<JobKey> matcher, Jedis jedis){
+    public Set<JobKey> getJobKeys(GroupMatcher<JobKey> matcher, JedisCommands jedis){
         Set<JobKey> jobKeys = new HashSet<>();
         if(matcher.getCompareWithOperator() == StringMatcher.StringOperatorName.EQUALS){
             final String jobGroupSetKey = redisSchema.jobGroupSetKey(new JobKey("", matcher.getCompareToValue()));
@@ -386,13 +450,15 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         }
         else{
             List<Response<Set<String>>> jobGroups = new ArrayList<>();
-            Pipeline pipe = jedis.pipelined();
-            for (final String jobGroupSetKey : jedis.smembers(redisSchema.jobGroupsSet())) {
-                if(matcher.getCompareWithOperator().evaluate(redisSchema.jobGroup(jobGroupSetKey), matcher.getCompareToValue())){
-                    jobGroups.add(pipe.smembers(jobGroupSetKey));
+            final Set<String> jobGroupSetKeys = jedis.smembers(redisSchema.jobGroupsSet());
+            try (Batch pipe = batch(jedis)) {
+                for (final String jobGroupSetKey : jobGroupSetKeys) {
+                    if(matcher.getCompareWithOperator().evaluate(redisSchema.jobGroup(jobGroupSetKey),
+                            matcher.getCompareToValue())){
+                        jobGroups.add(pipe.smembers(jobGroupSetKey));
+                    }
                 }
             }
-            pipe.sync();
             for (Response<Set<String>> jobGroup : jobGroups) {
                 if(jobGroup.get() != null){
                     for (final String job : jobGroup.get()) {
@@ -411,7 +477,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @return the set of all TriggerKeys which have the given group name
      */
     @Override
-    public Set<TriggerKey> getTriggerKeys(GroupMatcher<TriggerKey> matcher, Jedis jedis){
+    public Set<TriggerKey> getTriggerKeys(GroupMatcher<TriggerKey> matcher, JedisCommands jedis){
         Set<TriggerKey> triggerKeys = new HashSet<>();
         if(matcher.getCompareWithOperator() == StringMatcher.StringOperatorName.EQUALS){
             final String triggerGroupSetKey = redisSchema.triggerGroupSetKey(new TriggerKey("", matcher.getCompareToValue()));
@@ -424,13 +490,15 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         }
         else{
             List<Response<Set<String>>> triggerGroups = new ArrayList<>();
-            Pipeline pipe = jedis.pipelined();
-            for (final String triggerGroupSetKey : jedis.smembers(redisSchema.triggerGroupsSet())) {
-                if(matcher.getCompareWithOperator().evaluate(redisSchema.triggerGroup(triggerGroupSetKey), matcher.getCompareToValue())){
-                    triggerGroups.add(pipe.smembers(triggerGroupSetKey));
+            final Set<String> triggerGroupSetKeys = jedis.smembers(redisSchema.triggerGroupsSet());
+            try (Batch pipe = batch(jedis)) {
+                for (final String triggerGroupSetKey : triggerGroupSetKeys) {
+                    if(matcher.getCompareWithOperator().evaluate(redisSchema.triggerGroup(triggerGroupSetKey),
+                            matcher.getCompareToValue())){
+                        triggerGroups.add(pipe.smembers(triggerGroupSetKey));
+                    }
                 }
             }
-            pipe.sync();
             for (Response<Set<String>> triggerGroup : triggerGroups) {
                 if(triggerGroup.get() != null){
                     for (final String trigger : triggerGroup.get()) {
@@ -449,14 +517,15 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @return the state of the trigger
      */
     @Override
-    public Trigger.TriggerState getTriggerState(TriggerKey triggerKey, Jedis jedis){
+    public Trigger.TriggerState getTriggerState(TriggerKey triggerKey, JedisCommands jedis){
         final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
-        Pipeline pipe = jedis.pipelined();
         Map<RedisTriggerState, Response<Double>> scores = new HashMap<>(RedisTriggerState.values().length);
-        for (RedisTriggerState redisTriggerState : RedisTriggerState.values()) {
-            scores.put(redisTriggerState, pipe.zscore(redisSchema.triggerStateKey(redisTriggerState), triggerHashKey));
+        try (Batch pipe = batch(jedis)) {
+            for (RedisTriggerState redisTriggerState : RedisTriggerState.values()) {
+                scores.put(redisTriggerState,
+                        pipe.zscore(redisSchema.triggerStateKey(redisTriggerState), triggerHashKey));
+            }
         }
-        pipe.sync();
         for (Map.Entry<RedisTriggerState, Response<Double>> entry : scores.entrySet()) {
             if(entry.getValue().get() != null){
                 return entry.getKey().getTriggerState();
@@ -472,14 +541,18 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @throws JobPersistenceException if the desired trigger does not exist
      */
     @Override
-    public void pauseTrigger(TriggerKey triggerKey, Jedis jedis) throws JobPersistenceException {
+    public void pauseTrigger(TriggerKey triggerKey, JedisCommands jedis) throws JobPersistenceException {
         final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
-        Pipeline pipe = jedis.pipelined();
-        Response<Boolean> exists = pipe.exists(triggerHashKey);
-        Response<Double> completedScore = pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.COMPLETED), triggerHashKey);
-        Response<String> nextFireTimeResponse = pipe.hget(triggerHashKey, TRIGGER_NEXT_FIRE_TIME);
-        Response<Double> blockedScore = pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.BLOCKED), triggerHashKey);
-        pipe.sync();
+        final Response<Boolean> exists;
+        final Response<Double> completedScore;
+        final Response<String> nextFireTimeResponse;
+        final Response<Double> blockedScore;
+        try (Batch pipe = batch(jedis)) {
+            exists = pipe.exists(triggerHashKey);
+            completedScore = pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.COMPLETED), triggerHashKey);
+            nextFireTimeResponse = pipe.hget(triggerHashKey, TRIGGER_NEXT_FIRE_TIME);
+            blockedScore = pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.BLOCKED), triggerHashKey);
+        }
 
         if(!exists.get()){
             return;
@@ -507,7 +580,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @throws JobPersistenceException if a trigger's state couldn't be changed
      */
     @Override
-    public Collection<String> pauseTriggers(GroupMatcher<TriggerKey> matcher, Jedis jedis) throws JobPersistenceException {
+    public Collection<String> pauseTriggers(GroupMatcher<TriggerKey> matcher, JedisCommands jedis) throws JobPersistenceException {
         Set<String> pausedTriggerGroups = new HashSet<>();
         if(matcher.getCompareWithOperator() == StringMatcher.StringOperatorName.EQUALS){
             final String triggerGroupSetKey = redisSchema.triggerGroupSetKey(new TriggerKey("", matcher.getCompareToValue()));
@@ -521,13 +594,15 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         }
         else{
             Map<String, Response<Set<String>>> triggerGroups = new HashMap<>();
-            Pipeline pipe = jedis.pipelined();
-            for (final String triggerGroupSetKey : jedis.smembers(redisSchema.triggerGroupsSet())) {
-                if(matcher.getCompareWithOperator().evaluate(redisSchema.triggerGroup(triggerGroupSetKey), matcher.getCompareToValue())){
-                    triggerGroups.put(triggerGroupSetKey, pipe.smembers(triggerGroupSetKey));
+            final Set<String> triggerGroupSetKeys = jedis.smembers(redisSchema.triggerGroupsSet());
+            try (Batch pipe = batch(jedis)) {
+                for (final String triggerGroupSetKey : triggerGroupSetKeys) {
+                    if(matcher.getCompareWithOperator().evaluate(redisSchema.triggerGroup(triggerGroupSetKey),
+                            matcher.getCompareToValue())){
+                        triggerGroups.put(triggerGroupSetKey, pipe.smembers(triggerGroupSetKey));
+                    }
                 }
             }
-            pipe.sync();
             for (final Map.Entry<String, Response<Set<String>>> entry : triggerGroups.entrySet()) {
                 if(jedis.sadd(redisSchema.pausedJobGroupsSet(), entry.getKey()) > 0){
                     // This trigger group was not paused. Pause it now.
@@ -550,7 +625,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @throws JobPersistenceException if a trigger couldn't be read, or its state changed
      */
     @Override
-    public Collection<String> pauseJobs(GroupMatcher<JobKey> groupMatcher, Jedis jedis) throws JobPersistenceException {
+    public Collection<String> pauseJobs(GroupMatcher<JobKey> groupMatcher, JedisCommands jedis) throws JobPersistenceException {
         Set<String> pausedJobGroups = new HashSet<>();
         if(groupMatcher.getCompareWithOperator() == StringMatcher.StringOperatorName.EQUALS){
             final String jobGroupSetKey = redisSchema.jobGroupSetKey(new JobKey("", groupMatcher.getCompareToValue()));
@@ -563,13 +638,15 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         }
         else{
             Map<String, Response<Set<String>>> jobGroups = new HashMap<>();
-            Pipeline pipe = jedis.pipelined();
-            for (final String jobGroupSetKey : jedis.smembers(redisSchema.jobGroupsSet())) {
-                if(groupMatcher.getCompareWithOperator().evaluate(redisSchema.jobGroup(jobGroupSetKey), groupMatcher.getCompareToValue())){
-                    jobGroups.put(jobGroupSetKey, pipe.smembers(jobGroupSetKey));
+            final Set<String> jobGroupSetKeys = jedis.smembers(redisSchema.jobGroupsSet());
+            try (Batch pipe = batch(jedis)) {
+                for (final String jobGroupSetKey : jobGroupSetKeys) {
+                    if(groupMatcher.getCompareWithOperator().evaluate(redisSchema.jobGroup(jobGroupSetKey),
+                            groupMatcher.getCompareToValue())){
+                        jobGroups.put(jobGroupSetKey, pipe.smembers(jobGroupSetKey));
+                    }
                 }
             }
-            pipe.sync();
             for (final Map.Entry<String, Response<Set<String>>> entry : jobGroups.entrySet()) {
                 if(jedis.sadd(redisSchema.pausedJobGroupsSet(), entry.getKey()) > 0){
                     // This job group was not already paused. Pause it now.
@@ -589,13 +666,17 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @param jedis a thread-safe Redis connection
      */
     @Override
-    public void resumeTrigger(TriggerKey triggerKey, Jedis jedis) throws JobPersistenceException {
+    public void resumeTrigger(TriggerKey triggerKey, JedisCommands jedis) throws JobPersistenceException {
         final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
-        Pipeline pipe = jedis.pipelined();
-        Response<Boolean> exists = pipe.sismember(redisSchema.triggersSet(), triggerHashKey);
-        Response<Double> isPaused = pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.PAUSED), triggerHashKey);
-        Response<Double> isPausedBlocked = pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.PAUSED_BLOCKED), triggerHashKey);
-        pipe.sync();
+        final Response<Boolean> exists;
+        final Response<Double> isPaused;
+        final Response<Double> isPausedBlocked;
+        try (Batch pipe = batch(jedis)) {
+            exists = pipe.sismember(redisSchema.triggersSet(), triggerHashKey);
+            isPaused = pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.PAUSED), triggerHashKey);
+            isPausedBlocked =
+                    pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.PAUSED_BLOCKED), triggerHashKey);
+        }
 
         if(!exists.get()){
             // Trigger does not exist.  Nothing to do.
@@ -627,14 +708,15 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @return the names of trigger groups which were resumed
      */
     @Override
-    public Collection<String> resumeTriggers(GroupMatcher<TriggerKey> matcher, Jedis jedis) throws JobPersistenceException {
+    public Collection<String> resumeTriggers(GroupMatcher<TriggerKey> matcher, JedisCommands jedis) throws JobPersistenceException {
         Set<String> resumedTriggerGroups = new HashSet<>();
         if (matcher.getCompareWithOperator() == StringMatcher.StringOperatorName.EQUALS) {
             final String triggerGroupSetKey = redisSchema.triggerGroupSetKey(new TriggerKey("", matcher.getCompareToValue()));
-            Pipeline pipe = jedis.pipelined();
-            pipe.srem(redisSchema.pausedJobGroupsSet(), triggerGroupSetKey);
-            Response<Set<String>> triggerHashKeysResponse = pipe.smembers(triggerGroupSetKey);
-            pipe.sync();
+            final Response<Set<String>> triggerHashKeysResponse;
+            try (Batch pipe = batch(jedis)) {
+                pipe.srem(redisSchema.pausedJobGroupsSet(), triggerGroupSetKey);
+                triggerHashKeysResponse = pipe.smembers(triggerGroupSetKey);
+            }
             for (String triggerHashKey : triggerHashKeysResponse.get()) {
                 OperableTrigger trigger = retrieveTrigger(redisSchema.triggerKey(triggerHashKey), jedis);
                 resumeTrigger(trigger.getKey(), jedis);
@@ -658,14 +740,16 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @return the set of job groups which were matched and resumed
      */
     @Override
-    public Collection<String> resumeJobs(GroupMatcher<JobKey> matcher, Jedis jedis) throws JobPersistenceException {
+    public Collection<String> resumeJobs(GroupMatcher<JobKey> matcher, JedisCommands jedis) throws JobPersistenceException {
         Set<String> resumedJobGroups = new HashSet<>();
         if (matcher.getCompareWithOperator() == StringMatcher.StringOperatorName.EQUALS) {
             final String jobGroupSetKey = redisSchema.jobGroupSetKey(new JobKey("", matcher.getCompareToValue()));
-            Pipeline pipe = jedis.pipelined();
-            Response<Long> unpauseResponse = pipe.srem(redisSchema.pausedJobGroupsSet(), jobGroupSetKey);
-            Response<Set<String>> jobsResponse = pipe.smembers(jobGroupSetKey);
-            pipe.sync();
+            final Response<Long> unpauseResponse;
+            final Response<Set<String>> jobsResponse;
+            try (Batch pipe = batch(jedis)) {
+                unpauseResponse = pipe.srem(redisSchema.pausedJobGroupsSet(), jobGroupSetKey);
+                jobsResponse = pipe.smembers(jobGroupSetKey);
+            }
             if(unpauseResponse.get() > 0){
                 resumedJobGroups.add(redisSchema.jobGroup(jobGroupSetKey));
             }
@@ -695,15 +779,18 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * could be fired.
      */
     @Override
-    public List<TriggerFiredResult> triggersFired(List<OperableTrigger> triggers, Jedis jedis) throws JobPersistenceException {
+    public List<TriggerFiredResult> triggersFired(List<OperableTrigger> triggers, JedisCommands jedis) throws JobPersistenceException {
         List<TriggerFiredResult> results = new ArrayList<>();
         for (OperableTrigger trigger : triggers) {
             final String triggerHashKey = redisSchema.triggerHashKey(trigger.getKey());
             logger.debug(String.format("Trigger %s fired.", triggerHashKey));
-            Pipeline pipe = jedis.pipelined();
-            Response<Boolean> triggerExistsResponse = pipe.exists(triggerHashKey);
-            Response<Double> triggerAcquiredResponse = pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.ACQUIRED), triggerHashKey);
-            pipe.sync();
+            final Response<Boolean> triggerExistsResponse;
+            final Response<Double> triggerAcquiredResponse;
+            try (Batch pipe = batch(jedis)) {
+                triggerExistsResponse = pipe.exists(triggerHashKey);
+                triggerAcquiredResponse =
+                        pipe.zscore(redisSchema.triggerStateKey(RedisTriggerState.ACQUIRED), triggerHashKey);
+            }
             if(!triggerExistsResponse.get() || triggerAcquiredResponse.get() == null){
                 // the trigger does not exist or the trigger is not acquired
                 if(!triggerExistsResponse.get()){
@@ -732,13 +819,18 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
             trigger.triggered(calendar);
             storeTriggered(trigger, triggerHashKey, jedis);
 
-            // set the trigger state to WAITING
+            // release the fired trigger first, so that a job which disallows concurrent execution blocks it below with
+            // the job's other triggers
             final Date nextFireDate = trigger.getNextFireTime();
-            long nextFireTime = 0;
             if (nextFireDate != null) {
-                nextFireTime = nextFireDate.getTime();
+                final long nextFireTime = nextFireDate.getTime();
                 jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME, Long.toString(nextFireTime));
+                logger.debug(String.format("Releasing trigger %s with next fire time %s. Setting state to WAITING.",
+                        triggerHashKey, nextFireTime));
                 setTriggerState(RedisTriggerState.WAITING, (double) nextFireTime, triggerHashKey, jedis);
+            } else {
+                jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME, "");
+                unsetTriggerState(triggerHashKey, jedis);
             }
 
             JobDetail job = retrieveJob(trigger.getJobKey(), jedis);
@@ -772,17 +864,10 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
                         }
                     }
                 }
-                pipe = jedis.pipelined();
-                pipe.set(redisSchema.jobBlockedKey(job.getKey()), runId);
-                pipe.sadd(redisSchema.blockedJobsSet(), jobHashKey);
-                pipe.sync();
-            } else if(nextFireDate != null){
-                jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME, Long.toString(nextFireTime));
-                logger.debug(String.format("Releasing trigger %s with next fire time %s. Setting state to WAITING.", triggerHashKey, nextFireTime));
-                setTriggerState(RedisTriggerState.WAITING, (double) nextFireTime, triggerHashKey, jedis);
-            } else {
-                jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME, "");
-                unsetTriggerState(triggerHashKey, jedis);
+                try (Batch pipe = batch(jedis)) {
+                    pipe.set(redisSchema.jobBlockedKey(job.getKey()), runId);
+                    pipe.sadd(redisSchema.blockedJobsSet(), jobHashKey);
+                }
             }
 
             results.add(new TriggerFiredResult(triggerFiredBundle));
@@ -803,7 +888,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      * @param jedis a thread-safe Redis connection
      */
     @Override
-    public void triggeredJobComplete(OperableTrigger trigger, JobDetail jobDetail, Trigger.CompletedExecutionInstruction triggerInstCode, Jedis jedis) throws JobPersistenceException {
+    public void triggeredJobComplete(OperableTrigger trigger, JobDetail jobDetail, Trigger.CompletedExecutionInstruction triggerInstCode, JedisCommands jedis) throws JobPersistenceException {
         final String jobHashKey = redisSchema.jobHashKey(jobDetail.getKey());
         final String jobDataMapHashKey = redisSchema.jobDataMapHashKey(jobDetail.getKey());
         final String triggerHashKey = redisSchema.triggerHashKey(trigger.getKey());
@@ -811,23 +896,22 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         removeFiring(trigger, jobDetail, jedis);
         if(jedis.exists(jobHashKey)) {
             // job was not deleted during execution
-            Pipeline pipe;
             if (isPersistJobDataAfterExecution(jobDetail.getJobClass())) {
                 // update the job data map
                 JobDataMap jobDataMap = jobDetail.getJobDataMap();
-                pipe = jedis.pipelined();
-                pipe.del(jobDataMapHashKey);
-                if (jobDataMap != null && !jobDataMap.isEmpty()) {
-                    pipe.hset(jobDataMapHashKey, getStringDataMap(jobDataMap));
+                try (Batch pipe = batch(jedis)) {
+                    pipe.del(jobDataMapHashKey);
+                    if (jobDataMap != null && !jobDataMap.isEmpty()) {
+                        pipe.hset(jobDataMapHashKey, getStringDataMap(jobDataMap));
+                    }
                 }
-                pipe.syncAndReturnAll();
             }
             if (isJobConcurrentExecutionDisallowed(jobDetail.getJobClass())) {
                 // unblock the job
-                pipe = jedis.pipelined();
-                pipe.srem(redisSchema.blockedJobsSet(), jobHashKey);
-                pipe.del(redisSchema.jobBlockedKey(jobDetail.getKey()));
-                pipe.syncAndReturnAll();
+                try (Batch pipe = batch(jedis)) {
+                    pipe.srem(redisSchema.blockedJobsSet(), jobHashKey);
+                    pipe.del(redisSchema.jobBlockedKey(jobDetail.getKey()));
+                }
 
                 final String jobTriggersSetKey = redisSchema.jobTriggersSetKey(jobDetail.getKey());
                 for (String nonConcurrentTriggerHashKey : jedis.smembers(jobTriggersSetKey)) {
@@ -890,6 +974,192 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
                 }
                 signaler.signalSchedulingChange(0L);
             }
+        }
+    }
+
+    /**
+     * Commands sent together, whose replies can be read once the batch is closed
+     */
+    private interface Batch extends AutoCloseable {
+        Response<Long> del(String key);
+
+        Response<Boolean> exists(String key);
+
+        Response<String> hget(String key, String field);
+
+        Response<Long> hset(String key, Map<String, String> hash);
+
+        Response<Long> sadd(String key, String member);
+
+        Response<Long> scard(String key);
+
+        Response<Boolean> sismember(String key, String member);
+
+        Response<Set<String>> smembers(String key);
+
+        Response<Long> srem(String key, String member);
+
+        Response<String> set(String key, String value);
+
+        Response<Double> zscore(String key, String member);
+
+        Response<Long> zrem(String key, String member);
+
+        /**
+         * Sends the commands not yet sent, reads their replies, and gives back any connection the batch borrowed.
+         */
+        @Override
+        void close();
+    }
+
+    /**
+     * A batch sent in a pipeline
+     */
+    private static final class PipelinedBatch implements Batch {
+        private final AbstractPipeline pipeline;
+
+        PipelinedBatch(AbstractPipeline pipeline) {
+            this.pipeline = pipeline;
+        }
+
+        @Override
+        public Response<Long> del(String key) {
+            return pipeline.del(key);
+        }
+
+        @Override
+        public Response<Boolean> exists(String key) {
+            return pipeline.exists(key);
+        }
+
+        @Override
+        public Response<String> hget(String key, String field) {
+            return pipeline.hget(key, field);
+        }
+
+        @Override
+        public Response<Long> hset(String key, Map<String, String> hash) {
+            return pipeline.hset(key, hash);
+        }
+
+        @Override
+        public Response<Long> sadd(String key, String member) {
+            return pipeline.sadd(key, member);
+        }
+
+        @Override
+        public Response<Long> scard(String key) {
+            return pipeline.scard(key);
+        }
+
+        @Override
+        public Response<Boolean> sismember(String key, String member) {
+            return pipeline.sismember(key, member);
+        }
+
+        @Override
+        public Response<Set<String>> smembers(String key) {
+            return pipeline.smembers(key);
+        }
+
+        @Override
+        public Response<Long> srem(String key, String member) {
+            return pipeline.srem(key, member);
+        }
+
+        @Override
+        public Response<String> set(String key, String value) {
+            return pipeline.set(key, value);
+        }
+
+        @Override
+        public Response<Double> zscore(String key, String member) {
+            return pipeline.zscore(key, member);
+        }
+
+        @Override
+        public Response<Long> zrem(String key, String member) {
+            return pipeline.zrem(key, member);
+        }
+
+        @Override
+        public void close() {
+            pipeline.close();
+        }
+    }
+
+    /**
+     * A batch whose commands are each sent as they're given
+     */
+    private static final class DirectBatch implements Batch {
+        private final JedisCommands jedis;
+
+        DirectBatch(JedisCommands jedis) {
+            this.jedis = jedis;
+        }
+
+        @Override
+        public Response<Long> del(String key) {
+            return Response.of(jedis.del(key));
+        }
+
+        @Override
+        public Response<Boolean> exists(String key) {
+            return Response.of(jedis.exists(key));
+        }
+
+        @Override
+        public Response<String> hget(String key, String field) {
+            return Response.of(jedis.hget(key, field));
+        }
+
+        @Override
+        public Response<Long> hset(String key, Map<String, String> hash) {
+            return Response.of(jedis.hset(key, hash));
+        }
+
+        @Override
+        public Response<Long> sadd(String key, String member) {
+            return Response.of(jedis.sadd(key, member));
+        }
+
+        @Override
+        public Response<Long> scard(String key) {
+            return Response.of(jedis.scard(key));
+        }
+
+        @Override
+        public Response<Boolean> sismember(String key, String member) {
+            return Response.of(jedis.sismember(key, member));
+        }
+
+        @Override
+        public Response<Set<String>> smembers(String key) {
+            return Response.of(jedis.smembers(key));
+        }
+
+        @Override
+        public Response<Long> srem(String key, String member) {
+            return Response.of(jedis.srem(key, member));
+        }
+
+        @Override
+        public Response<String> set(String key, String value) {
+            return Response.of(jedis.set(key, value));
+        }
+
+        @Override
+        public Response<Double> zscore(String key, String member) {
+            return Response.of(jedis.zscore(key, member));
+        }
+
+        @Override
+        public Response<Long> zrem(String key, String member) {
+            return Response.of(jedis.zrem(key, member));
+        }
+
+        @Override
+        public void close() {
         }
     }
 }

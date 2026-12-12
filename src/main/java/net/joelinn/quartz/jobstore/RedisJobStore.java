@@ -290,12 +290,7 @@ public class RedisJobStore implements JobStore {
                 jedisPool = new JedisPool(jedisPoolConfig, host, port, conTimeout, soTimeout, password, database, null, ssl);
             }
         }
-        // the storage follows the connection, as getResource() does
-        if (jedisCluster != null) {
-            storage = new RedisClusterStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
-        } else {
-            storage = new RedisStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
-        }
+        storage = new RedisStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
         storage.setMisfireThreshold(misfireThreshold)
                 .setClusterCheckInterval(clusterCheckinInterval);
     }
