@@ -89,4 +89,13 @@ public abstract class JobDetailMixin {
      */
     @JsonProperty("durable")
     public abstract void setDurability(boolean d);
+
+    /**
+     * Stores whether the job asks to be run again if its scheduler stops while running it, as requestsRecovery, which
+     * its setter reads back. It isn't a bean getter, so 1.2.0 and 2.0 didn't store it. Like the job's durability,
+     * it's stored when false too, so that a job replaced by one that doesn't request recovery reads back so.
+     * @return whether the job requests recovery
+     */
+    @JsonProperty("requestsRecovery")
+    public abstract boolean requestsRecovery();
 }

@@ -17,6 +17,7 @@ package net.joelinn.quartz;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.quartz.JobDetail;
@@ -44,7 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Checks the store against what 1.2.0 stored under Quartz 2.4.1: that it reads that data, and that it stores the same
- * objects in exactly the same keys and fields. {@link GoldenData} says how the golden data was made.
+ * objects in exactly the same keys and fields, but for a job's {@code requestsRecovery()}, which 1.2.0 didn't store.
+ * {@link GoldenData} says how the golden data was made.
  */
 public class GoldenDataTest extends BaseTest {
     private static final String GOLDEN_DATA = "/golden/stored-by-1.2.0.json";
@@ -59,6 +61,9 @@ public class GoldenDataTest extends BaseTest {
         jobStore.storeTrigger(GoldenData.simpleTrigger(), false);
 
         final JsonNode expected = goldenData();
+        // 1.2.0 didn't store requestsRecovery(), which has no bean getter, and the store does
+        ((ObjectNode) expected.get(schema.jobHashKey(GoldenData.job().getKey())).get("value"))
+                .put("requestsRecovery", "true");
         final JsonNode actual = MAPPER.valueToTree(Keyspace.dump(jedis));
         assertEquals(keys(expected), keys(actual));
         List<Executable> checks = new ArrayList<>();
@@ -78,7 +83,7 @@ public class GoldenDataTest extends BaseTest {
         assertEquals(TestJob.class, job.getJobClass());
         assertEquals(expectedJob.getDescription(), job.getDescription());
         assertTrue(job.isDurable());
-        // 1.2.0 never stored requestsRecovery(), which has no bean getter, and 2.0 doesn't either
+        // 1.2.0 didn't store requestsRecovery(), so a job it stored reads back without it
         assertFalse(job.requestsRecovery());
         // A data map comes back with its values as strings
         assertEquals(Map.of("colour", "blue", "timeout", "42"), job.getJobDataMap().getWrappedMap());

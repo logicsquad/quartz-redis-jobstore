@@ -480,6 +480,25 @@ public class StoreJobTest extends BaseTest{
     }
 
     @Test
+    public void aJobThatRequestsRecoveryReadsBackSo() throws Exception {
+        JobDetail job = getJobDetail().getJobBuilder().requestRecovery().build();
+        jobStore.storeJob(job, false);
+
+        assertTrue(jobStore.retrieveJob(job.getKey()).requestsRecovery());
+        assertEquals("true", jedis.hget(schema.jobHashKey(job.getKey()), "requestsRecovery"));
+    }
+
+    @Test
+    public void aJobReplacedByOneThatDoesntRequestRecoveryReadsBackSo() throws Exception {
+        JobDetail job = getJobDetail().getJobBuilder().requestRecovery().build();
+        jobStore.storeJob(job, false);
+
+        jobStore.storeJob(getJobDetail(), true);
+
+        assertFalse(jobStore.retrieveJob(job.getKey()).requestsRecovery());
+    }
+
+    @Test
     public void storedJobHasNoRenamedField() throws Exception {
         JobDetail job = getJobDetail();
         jobStore.storeJob(job, false);

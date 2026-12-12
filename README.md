@@ -119,5 +119,7 @@ single node, through a sentinel and against a cluster of one node.
 All GroupMatcher comparators have been implemented. 
 Aside from that, the same limitations outlined in [redis-quartz's readme](https://github.com/RedisLabs/redis-quartz#limitations) apply.
 
-A job's `requestsRecovery()` isn't stored, as it wasn't in 1.2.0, so a
-stored job always reads back with it `false`.
+The store doesn't recover jobs: a job that was running when its
+scheduler stopped isn't run again, even if it requests recovery. A
+job's `requestsRecovery()` is stored, but 1.2.0 and 2.0 didn't store
+it, so a job they stored reads back with it `false`.
