@@ -184,6 +184,72 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
 
 
     @Test
+    public void aJobThatRequestsRecoveryIsRunAgainOnceItsSchedulerLapses() throws Exception {
+        scheduler.setJobFactory(new RedisJobFactory());
+        scheduler2.setJobFactory(new RedisJobFactory());
+        final JobDetail job = JobBuilder.newJob(RecoveryCheckingJob.class).withIdentity("testJob", "group")
+                .requestRecovery().build();
+        final Trigger trigger = TriggerBuilder.newTrigger().withIdentity("test-trigger", "group").startNow().build();
+        RecoveryCheckingJob.started = new CountDownLatch(1);
+        RecoveryCheckingJob.recovered = new CountDownLatch(1);
+        scheduler.scheduleJob(job, trigger);
+        await(RecoveryCheckingJob.started, 1500);
+
+        // As if the scheduler had stopped while running the job: it can't record that the job completed, and its run
+        // lapses
+        scheduler.shutdown(false);
+        RecoveryCheckingJob.running.interrupt();
+        try (Jedis jedis = jedisPool.getResource()) {
+            final String run = scheduler.getSchedulerInstanceId() + ":";
+            for (String checkIn : jedis.hkeys(schema.lastInstanceActiveTime())) {
+                if (checkIn.startsWith(run)) {
+                    jedis.hset(schema.lastInstanceActiveTime(), checkIn,
+                            String.valueOf(System.currentTimeMillis() - 5 * 60_000));
+                }
+            }
+        }
+
+        scheduler2.start();
+        await(RecoveryCheckingJob.recovered, 1500);
+
+        assertThat(RecoveryCheckingJob.recoveredBy, equalTo(scheduler2.getSchedulerInstanceId()));
+        assertThat(RecoveryCheckingJob.recoveringTriggerKey, equalTo(trigger.getKey()));
+    }
+
+    /**
+     * A job that, unless it's recovering, runs until it's interrupted, and that records who recovered it, and which
+     * trigger's firing.
+     */
+    public static class RecoveryCheckingJob implements Job {
+        static volatile CountDownLatch started;
+        static volatile CountDownLatch recovered;
+        static volatile Thread running;
+        static volatile String recoveredBy;
+        static volatile TriggerKey recoveringTriggerKey;
+
+        @Override
+        public void execute(JobExecutionContext context) throws JobExecutionException {
+            if (context.isRecovering()) {
+                try {
+                    recoveredBy = context.getScheduler().getSchedulerInstanceId();
+                } catch (SchedulerException e) {
+                    throw new JobExecutionException(e);
+                }
+                recoveringTriggerKey = context.getRecoveringTriggerKey();
+                recovered.countDown();
+                return;
+            }
+            running = Thread.currentThread();
+            started.countDown();
+            try {
+                Thread.sleep(15_000);
+            } catch (InterruptedException e) {
+                // the scheduler running it has stopped
+            }
+        }
+    }
+
+    @Test
     public void aTriggerAcquiredByASchedulerThatShutsDownIsFiredByAnother() throws Exception {
         // the first scheduler would otherwise take the trigger
         scheduler.standby();

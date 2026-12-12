@@ -742,7 +742,10 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
             }
 
             JobDetail job = retrieveJob(trigger.getJobKey(), jedis);
-            TriggerFiredBundle triggerFiredBundle = new TriggerFiredBundle(job, trigger, calendar, false, new Date(), trigger.getPreviousFireTime(), previousFireTime, nextFireDate);
+            TriggerFiredBundle triggerFiredBundle = new TriggerFiredBundle(job, trigger, calendar,
+                    Scheduler.DEFAULT_RECOVERY_GROUP.equals(trigger.getKey().getGroup()), new Date(),
+                    trigger.getPreviousFireTime(), previousFireTime, nextFireDate);
+            recordFiring(triggerFiredBundle, jedis);
 
             // handling jobs for which concurrent execution is disallowed
             if (isJobConcurrentExecutionDisallowed(job.getJobClass())){
@@ -805,6 +808,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         final String jobDataMapHashKey = redisSchema.jobDataMapHashKey(jobDetail.getKey());
         final String triggerHashKey = redisSchema.triggerHashKey(trigger.getKey());
         logger.debug(String.format("Job %s completed.", jobHashKey));
+        removeFiring(trigger, jobDetail, jedis);
         if(jedis.exists(jobHashKey)) {
             // job was not deleted during execution
             Pipeline pipe;

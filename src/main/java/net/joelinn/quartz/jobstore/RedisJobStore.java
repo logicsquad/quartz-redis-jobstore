@@ -223,9 +223,10 @@ public class RedisJobStore implements JobStore {
 
 
     /**
-     * Sets how long a scheduler sharing the store may go without checking in before it's taken as stopped, and the
-     * triggers it held are released. A restarted scheduler's triggers from before the restart are released when
-     * this interval has passed since it last checked in. A scheduler checks in each time it acquires triggers, and
+     * Sets how long a scheduler sharing the store may go without checking in before it's taken as stopped: the
+     * triggers it held are released, and the jobs it was running that request recovery are run again. A restarted
+     * scheduler's triggers and jobs from before the restart are recovered when this interval has passed since it last
+     * checked in. A scheduler checks in each time it acquires triggers, and
      * from when it starts until it shuts down, every quarter of this interval, from a thread of the store's own, so
      * that it isn't taken as stopped while all its threads are busy.
      *

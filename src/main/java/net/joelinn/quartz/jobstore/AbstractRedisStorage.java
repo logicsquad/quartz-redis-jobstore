@@ -16,14 +16,17 @@
 // Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz.jobstore;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.quartz.Calendar;
 import org.quartz.*;
 import org.quartz.impl.JobDetailImpl;
 import org.quartz.impl.matchers.GroupMatcher;
+import org.quartz.impl.triggers.SimpleTriggerImpl;
 import org.quartz.spi.OperableTrigger;
 import org.quartz.spi.SchedulerSignaler;
+import org.quartz.spi.TriggerFiredBundle;
 import org.quartz.spi.TriggerFiredResult;
 import org.quartz.utils.ClassUtils;
 import org.slf4j.Logger;
@@ -34,6 +37,7 @@ import redis.clients.jedis.resps.Tuple;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -115,6 +119,19 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * is released once it stops checking in.
      */
     protected final String runId;
+
+    /** How many triggers this run has acquired, from which each firing gets a fire instance id of its own */
+    private final AtomicLong firings = new AtomicLong();
+
+    /** The fields of a firing's record in {@link RedisJobStoreSchema#firedTriggersHashKey()} */
+    private static final String FIRING_RUN = "run";
+    private static final String FIRING_TRIGGER_NAME = "triggerName";
+    private static final String FIRING_TRIGGER_GROUP = "triggerGroup";
+    private static final String FIRING_JOB_NAME = "jobName";
+    private static final String FIRING_JOB_GROUP = "jobGroup";
+    private static final String FIRING_FIRE_TIME = "fireTime";
+    private static final String FIRING_SCHEDULED_FIRE_TIME = "scheduledFireTime";
+    private static final String FIRING_PRIORITY = "priority";
 
     /**
      * How long, in milliseconds, the store's lock lasts if the scheduler holding it doesn't release it
@@ -987,16 +1004,18 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     /**
      * Release the triggers held by scheduler runs that have stopped checking in: whenever a run's check-in has lapsed,
      * and otherwise every {@link #TRIGGER_LOCK_TIMEOUT}. An acquired trigger is released if its run has stopped or its
-     * lock has expired, and a blocked trigger if its job isn't blocked by a run that's still checking in. A lapsed
-     * run's check-in is then removed. A scheduler restarted is another run, so what it held before the restart is
-     * released once its last run lapses, whatever its instance id.
+     * lock has expired, and a blocked trigger if its job isn't blocked by a run that's still checking in. The jobs
+     * that request recovery, and were running in a run that has lapsed, or whose check-in is gone, are run again. A
+     * lapsed run's check-in is then removed. A scheduler restarted is another run, so what it held before the restart
+     * is released once its last run lapses, whatever its instance id.
      * @param jedis a thread-safe Redis connection
      * @throws JobPersistenceException if a trigger's state couldn't be changed
      */
     protected void releaseTriggersCron(T jedis) throws JobPersistenceException {
         final long now = System.currentTimeMillis();
         final List<String> lapsedRuns = new ArrayList<>();
-        for (Map.Entry<String, String> checkIn : jedis.hgetAll(redisSchema.lastInstanceActiveTime()).entrySet()) {
+        final Map<String, String> checkIns = jedis.hgetAll(redisSchema.lastInstanceActiveTime());
+        for (Map.Entry<String, String> checkIn : checkIns.entrySet()) {
             if (now - Long.parseLong(checkIn.getValue()) >= clusterCheckInterval) {
                 lapsedRuns.add(checkIn.getKey());
             }
@@ -1005,11 +1024,110 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
             releaseOrphanedTriggers(RedisTriggerState.ACQUIRED, RedisTriggerState.WAITING, jedis);
             releaseBlockedTriggers(RedisTriggerState.BLOCKED, RedisTriggerState.WAITING, jedis);
             releaseBlockedTriggers(RedisTriggerState.PAUSED_BLOCKED, RedisTriggerState.PAUSED, jedis);
+            recoverJobs(checkIns.keySet(), lapsedRuns, jedis);
             settLastTriggerReleaseTime(now, jedis);
         }
         for (String lapsedRun : lapsedRuns) {
             removeLastInstanceActiveTime(lapsedRun, jedis);
         }
+    }
+
+    /**
+     * Record a firing of a job that requests recovery, so that the job is run again if this scheduler run stops before
+     * it completes
+     * @param firing the firing
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if the firing couldn't be recorded
+     */
+    protected void recordFiring(TriggerFiredBundle firing, T jedis) throws JobPersistenceException {
+        if (!firing.getJobDetail().requestsRecovery()) {
+            return;
+        }
+        final OperableTrigger trigger = firing.getTrigger();
+        final Map<String, String> record = new HashMap<>();
+        record.put(FIRING_RUN, runId);
+        record.put(FIRING_TRIGGER_NAME, trigger.getKey().getName());
+        record.put(FIRING_TRIGGER_GROUP, trigger.getKey().getGroup());
+        record.put(FIRING_JOB_NAME, trigger.getJobKey().getName());
+        record.put(FIRING_JOB_GROUP, trigger.getJobKey().getGroup());
+        record.put(FIRING_FIRE_TIME, Long.toString(firing.getFireTime().getTime()));
+        record.put(FIRING_SCHEDULED_FIRE_TIME, Long.toString(firing.getScheduledFireTime().getTime()));
+        record.put(FIRING_PRIORITY, Integer.toString(trigger.getPriority()));
+        try {
+            jedis.hset(redisSchema.firedTriggersHashKey(), trigger.getFireInstanceId(),
+                    mapper.writeValueAsString(record));
+        } catch (JsonProcessingException e) {
+            throw new JobPersistenceException(
+                    String.format("Could not record the firing of trigger %s.", trigger.getKey()), e);
+        }
+    }
+
+    /**
+     * Remove the record of a firing once its job has completed
+     * @param trigger the trigger that fired the job
+     * @param job the job, as it was when the trigger fired it
+     * @param jedis a thread-safe Redis connection
+     */
+    protected void removeFiring(OperableTrigger trigger, JobDetail job, T jedis) {
+        if (job.requestsRecovery() && trigger.getFireInstanceId() != null) {
+            jedis.hdel(redisSchema.firedTriggersHashKey(), trigger.getFireInstanceId());
+        }
+    }
+
+    /**
+     * Run again the jobs that request recovery and were running in scheduler runs that have stopped: those whose
+     * check-in has lapsed, or is gone. As in Quartz's JDBC store, each is run by a trigger of its own in
+     * {@link Scheduler#DEFAULT_RECOVERY_GROUP}, which fires at once, at the time the job was meant to run, with the
+     * data of the trigger that fired the job, and that trigger's name, group and fire times.
+     * @param checkIns the scheduler runs that have checked in
+     * @param lapsedRuns those of them whose check-in has lapsed
+     * @param jedis a thread-safe Redis connection
+     */
+    protected void recoverJobs(Set<String> checkIns, List<String> lapsedRuns, T jedis) {
+        for (Map.Entry<String, String> firing : jedis.hgetAll(redisSchema.firedTriggersHashKey()).entrySet()) {
+            try {
+                final Map<String, String> record = mapper.readValue(firing.getValue(), new TypeReference<>() {});
+                final String run = record.get(FIRING_RUN);
+                if (checkIns.contains(run) && !lapsedRuns.contains(run)) {
+                    continue;
+                }
+                recoverJob(firing.getKey(), record, jedis);
+            } catch (JsonProcessingException | JobPersistenceException | IllegalArgumentException e) {
+                logger.error(String.format("Could not run again the job fired as %s.", firing.getKey()), e);
+            }
+            jedis.hdel(redisSchema.firedTriggersHashKey(), firing.getKey());
+        }
+    }
+
+    private void recoverJob(String fireInstanceId, Map<String, String> firing, T jedis)
+            throws JobPersistenceException {
+        final JobKey jobKey = new JobKey(firing.get(FIRING_JOB_NAME), firing.get(FIRING_JOB_GROUP));
+        if (!jedis.exists(redisSchema.jobHashKey(jobKey))) {
+            logger.warn(String.format("Job %s, fired as %s, no longer exists, so it isn't run again.",
+                    jobKey, fireInstanceId));
+            return;
+        }
+        final TriggerKey triggerKey = new TriggerKey(firing.get(FIRING_TRIGGER_NAME), firing.get(FIRING_TRIGGER_GROUP));
+        final String scheduledFireTime = firing.get(FIRING_SCHEDULED_FIRE_TIME);
+        final SimpleTriggerImpl trigger = new SimpleTriggerImpl();
+        // not the fire instance id: its run id has a colon, the keys' delimiter, which a trigger's name can't have
+        trigger.setKey(new TriggerKey("recover_" + UUID.randomUUID().toString().replace("-", ""),
+                Scheduler.DEFAULT_RECOVERY_GROUP));
+        trigger.setJobKey(jobKey);
+        trigger.setStartTime(new Date(Long.parseLong(scheduledFireTime)));
+        trigger.setMisfireInstruction(SimpleTrigger.MISFIRE_INSTRUCTION_IGNORE_MISFIRE_POLICY);
+        trigger.setPriority(Integer.parseInt(firing.get(FIRING_PRIORITY)));
+        final JobDataMap jobDataMap = new JobDataMap();
+        jobDataMap.putAll(jedis.hgetAll(redisSchema.triggerDataMapHashKey(triggerKey)));
+        jobDataMap.put(Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_NAME, triggerKey.getName());
+        jobDataMap.put(Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_GROUP, triggerKey.getGroup());
+        jobDataMap.put(Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_FIRETIME_IN_MILLISECONDS, firing.get(FIRING_FIRE_TIME));
+        jobDataMap.put(Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_SCHEDULED_FIRETIME_IN_MILLISECONDS, scheduledFireTime);
+        trigger.setJobDataMap(jobDataMap);
+        trigger.computeFirstFireTime(null);
+        storeTrigger(trigger, false, jedis);
+        logger.info(String.format("Job %s, fired as %s by a scheduler that has stopped, is run again by trigger %s.",
+                jobKey, fireInstanceId, trigger.getKey()));
     }
 
     /**
@@ -1225,6 +1343,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                 // other run fires it
                 setTriggerState(RedisTriggerState.ACQUIRED, triggerTuple.getScore(), triggerTuple.getElement(), jedis);
                 lockTrigger(trigger.getKey(), jedis);
+                // unique to this firing, which is recorded by it if its job requests recovery
+                trigger.setFireInstanceId(runId + "-" + firings.incrementAndGet());
                 acquiredTriggers.add(trigger);
                 logger.debug(String.format("Trigger %s acquired", triggerTuple.getElement()));
             }

@@ -279,6 +279,15 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the hash of the firings, by fire instance id, of jobs that request recovery and haven't
+     * completed, which are run again if the scheduler run that fired them stops.
+     * @return the key of the hash of fired triggers
+     */
+    public String firedTriggersHashKey(){
+        return addPrefix("fired_triggers");
+    }
+
+    /**
      * Gives the key of the set of paused job groups.
      * @return the key of the set containing paused job groups
      */

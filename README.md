@@ -102,7 +102,7 @@ Each property's name starts with `org.quartz.jobStore.`:
 | `keyDelimiter` | `:` | The delimiter between the parts of a key |
 | `lockTimeout` | `30000` | How long the store's lock lasts if it isn't released, in milliseconds |
 | `misfireThreshold` | `60000` | How late a trigger can be before it has misfired, in milliseconds |
-| `clusterCheckinInterval` | `240000` | How long a scheduler can go without checking in, as it does every quarter of this interval once started, and each time it acquires triggers, before the triggers it holds are released, including those it held before a restart, in milliseconds |
+| `clusterCheckinInterval` | `240000` | How long a scheduler can go without checking in, as it does every quarter of this interval once started, and each time it acquires triggers, before the triggers it holds are released and the jobs it was running that request recovery are run again, including those from before a restart, in milliseconds |
 | `conTimeout` | `3000` | How long to wait for a connection to Redis, in milliseconds |
 | `soTimeout` | `3000` | How long to wait for a reply from Redis, in milliseconds |
 | `maxTotal` | `8` | The largest number of connections in the pool, or in each node's pool in a cluster |
@@ -119,7 +119,13 @@ single node, through a sentinel and against a cluster of one node.
 All GroupMatcher comparators have been implemented. 
 Aside from that, the same limitations outlined in [redis-quartz's readme](https://github.com/RedisLabs/redis-quartz#limitations) apply.
 
-The store doesn't recover jobs: a job that was running when its
-scheduler stopped isn't run again, even if it requests recovery. A
-job's `requestsRecovery()` is stored, but 1.2.0 and 2.0 didn't store
-it, so a job they stored reads back with it `false`.
+A job that requests recovery is run again if its scheduler stops
+before the job completes, once the scheduler's check-in lapses. As in
+Quartz's JDBC store, it's fired by a trigger of its own in the
+`RECOVERING_JOBS` group, and `JobExecutionContext.isRecovering()` is
+true. That includes a job still running when its scheduler shuts down
+without waiting for its jobs, as the store can't then record that the
+job completed. 1.2.0 and 2.0 didn't store `requestsRecovery()`, so a
+job they stored reads back with it `false` until it's stored again, and
+they don't record the jobs they run, so a job one of them was running
+isn't run again.
