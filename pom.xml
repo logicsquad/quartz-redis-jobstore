@@ -64,6 +64,9 @@
         <!-- The time stamped on the jars' entries, so that the jars can be rebuilt
             byte for byte -->
         <project.build.outputTimestamp>2026-12-12T00:00:00Z</project.build.outputTimestamp>
+        <!-- The coverage profile's JaCoCo puts its agent in this, for Surefire's
+            argLine; otherwise it stays empty -->
+        <argLine></argLine>
         <quartz.version>2.5.2</quartz.version>
         <jedis.version>8.1.0</jedis.version>
         <jackson.version>2.23.0</jackson.version>
@@ -76,6 +79,7 @@
         <maven-enforcer-plugin.version>3.7.0</maven-enforcer-plugin.version>
         <maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
         <maven-dependency-plugin.version>3.11.0</maven-dependency-plugin.version>
+        <jacoco-maven-plugin.version>0.8.16</jacoco-maven-plugin.version>
         <maven-surefire-plugin.version>3.6.1</maven-surefire-plugin.version>
         <maven-jar-plugin.version>3.5.1</maven-jar-plugin.version>
         <maven-javadoc-plugin.version>3.12.0</maven-javadoc-plugin.version>
@@ -246,9 +250,10 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>${maven-surefire-plugin.version}</version>
                 <configuration>
-                    <!-- Mockito's inline mock maker needs its agent; attaching it at runtime
-                        is deprecated since Java 21 -->
-                    <argLine>-javaagent:${org.mockito:mockito-core:jar}</argLine>
+                    <!-- JaCoCo's agent, under the coverage profile, then Mockito's: its inline
+                        mock maker needs it, and attaching it at runtime is deprecated since
+                        Java 21 -->
+                    <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
                     <systemPropertyVariables>
                         <redis.image>${redis.image}</redis.image>
                     </systemPropertyVariables>
@@ -345,6 +350,40 @@
                             <publishingServerId>central</publishingServerId>
                             <autoPublish>${central.autoPublish}</autoPublish>
                         </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+
+        <profile>
+            <!-- mvn verify -Dcoverage writes a report of the tests' coverage to
+                target/site/jacoco -->
+            <id>coverage</id>
+            <activation>
+                <property>
+                    <name>coverage</name>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.jacoco</groupId>
+                        <artifactId>jacoco-maven-plugin</artifactId>
+                        <version>${jacoco-maven-plugin.version}</version>
+                        <executions>
+                            <execution>
+                                <id>prepare-agent</id>
+                                <goals>
+                                    <goal>prepare-agent</goal>
+                                </goals>
+                            </execution>
+                            <execution>
+                                <id>report</id>
+                                <goals>
+                                    <goal>report</goal>
+                                </goals>
+                            </execution>
+                        </executions>
                     </plugin>
                 </plugins>
             </build>
