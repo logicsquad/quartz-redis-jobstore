@@ -39,6 +39,7 @@ import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.notNullValue;
@@ -763,6 +764,53 @@ public class StoreTriggerTest extends BaseTest{
         jobStore.resetTriggerFromErrorState(TriggerKey.triggerKey("noSuchTrigger", "group1"));
 
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    @Test
+    public void aTriggerWhoseJobCantBeReadIsPutInErrorAndTheRestAcquired() throws Exception {
+        JobDetail brokenJob = getJobDetail("brokenJob", "group1");
+        CronTriggerImpl brokenTrigger = getCronTrigger("brokenTrigger", "group1", brokenJob.getKey(), "* * * * * ?");
+        JobDetail job = getJobDetail("job", "group1");
+        CronTriggerImpl trigger = getCronTrigger("trigger", "group1", job.getKey(), "* * * * * ?");
+        storeJobAndTriggers(brokenJob, brokenTrigger);
+        storeJobAndTriggers(job, trigger);
+        jedis.hset(schema.jobHashKey(brokenJob.getKey()), "jobClass", "net.joelinn.quartz.NoSuchJob");
+
+        List<OperableTrigger> acquired = jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+
+        assertThat(triggerKeys(acquired), contains(trigger.getKey()));
+        assertEquals(Trigger.TriggerState.ERROR, jobStore.getTriggerState(brokenTrigger.getKey()));
+    }
+
+    @Test
+    public void aTriggerThatCantBeReadIsPutInErrorAndTheRestAcquired() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl brokenTrigger = getCronTrigger("brokenTrigger", "group1", job.getKey(), "* * * * * ?");
+        CronTriggerImpl trigger = getCronTrigger("trigger", "group1", job.getKey(), "* * * * * ?");
+        storeJobAndTriggers(job, brokenTrigger, trigger);
+        jedis.hset(schema.triggerHashKey(brokenTrigger.getKey()), "trigger_class", "net.joelinn.quartz.NoSuchTrigger");
+
+        List<OperableTrigger> acquired = jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+
+        assertThat(triggerKeys(acquired), contains(trigger.getKey()));
+        assertEquals(Trigger.TriggerState.ERROR, jobStore.getTriggerState(brokenTrigger.getKey()));
+    }
+
+    @Test
+    public void aTriggerPutInErrorIsAcquiredOnceItsJobIsFixedAndItIsReset() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger", "group1", job.getKey(), "* * * * * ?");
+        storeJobAndTriggers(job, trigger);
+        final String jobHashKey = schema.jobHashKey(job.getKey());
+        final String jobClass = jedis.hget(jobHashKey, "jobClass");
+        jedis.hset(jobHashKey, "jobClass", "net.joelinn.quartz.NoSuchJob");
+        assertThat(jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0), hasSize(0));
+
+        jedis.hset(jobHashKey, "jobClass", jobClass);
+        jobStore.resetTriggerFromErrorState(trigger.getKey());
+
+        List<OperableTrigger> acquired = jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+        assertThat(triggerKeys(acquired), contains(trigger.getKey()));
     }
 
     private static List<TriggerKey> triggerKeys(List<OperableTrigger> triggers) {

@@ -1070,6 +1070,10 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     /**
      * Get a handle to the next trigger to be fired, and mark it as 'reserved'
      * by the calling scheduler.
+     * <p>
+     * A trigger that can't be read, or whose job can't be, is put in the error state, and the rest are still
+     * acquired, as in Quartz's JDBC store. Once the cause is fixed, the trigger fires again when it's reset with
+     * {@link org.quartz.Scheduler#resetTriggerFromErrorState(TriggerKey)}.
      *
      * @param noLaterThan If > 0, the JobStore should only return a Trigger
      *                    that will fire no later than the time represented in this value as
@@ -1078,7 +1082,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param timeWindow    the time window within which the triggers must fire next
      * @param jedis a thread-safe Redis connection
      * @return the acquired triggers
-     * @throws JobPersistenceException if a trigger couldn't be read or stored
+     * @throws JobPersistenceException if a trigger couldn't be stored
      */
     // zrangeByScoreWithScores() with a limit is deprecated in favour of ZRANGE ... BYSCORE, which needs Redis 6.2
     @SuppressWarnings("deprecation")
@@ -1094,7 +1098,13 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                 logger.trace("Current time is {}. Attempting to acquire triggers firing no later than {}", System.currentTimeMillis(), (noLaterThan + timeWindow));
             }
             for (Tuple triggerTuple : jedis.zrangeByScoreWithScores(redisSchema.triggerStateKey(RedisTriggerState.WAITING), 0, (double) (noLaterThan + timeWindow), 0, maxCount)) {
-                OperableTrigger trigger = retrieveTrigger(redisSchema.triggerKey(triggerTuple.getElement()), jedis);
+                final OperableTrigger trigger;
+                try {
+                    trigger = retrieveTrigger(redisSchema.triggerKey(triggerTuple.getElement()), jedis);
+                } catch (JobPersistenceException e) {
+                    setUnreadableTriggerInError(triggerTuple, e, jedis);
+                    continue;
+                }
                 if(applyMisfire(trigger, jedis)){
                     if (logger.isDebugEnabled()) {
                         logger.debug("misfired trigger: " + triggerTuple.getElement());
@@ -1108,7 +1118,13 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                     continue;
                 }
                 final String jobHashKey = redisSchema.jobHashKey(trigger.getJobKey());
-                JobDetail job = retrieveJob(trigger.getJobKey(), jedis);
+                final JobDetail job;
+                try {
+                    job = retrieveJob(trigger.getJobKey(), jedis);
+                } catch (JobPersistenceException e) {
+                    setUnreadableTriggerInError(triggerTuple, e, jedis);
+                    continue;
+                }
                 if(job != null && isJobConcurrentExecutionDisallowed(job.getJobClass())){
                     if (logger.isTraceEnabled()) {
                         logger.trace("Attempting to acquire job " + job.getKey() + " with concurrent execution disallowed.");
@@ -1137,6 +1153,15 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
             }
         }while (retry);
         return acquiredTriggers;
+    }
+
+    // As in Quartz's JDBC store, a trigger that can't be read, or whose job can't be, waits in error until it's reset,
+    // rather than stopping every other trigger being acquired
+    private void setUnreadableTriggerInError(Tuple triggerTuple, JobPersistenceException e, T jedis)
+            throws JobPersistenceException {
+        logger.error(String.format("Could not read trigger %s or its job, so it's in error until reset.",
+                triggerTuple.getElement()), e);
+        setTriggerState(RedisTriggerState.ERROR, triggerTuple.getScore(), triggerTuple.getElement(), jedis);
     }
 
     /**
