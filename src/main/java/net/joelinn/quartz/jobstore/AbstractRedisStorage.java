@@ -291,7 +291,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jobKey the job key detailing the identity of the job to be retrieved
      * @param jedis a thread-safe Redis connection
      * @return the {@link org.quartz.JobDetail} of the desired job
-     * @throws JobPersistenceException declared, but not thrown: a job that doesn't exist gives null
+     * @throws JobPersistenceException if the job can't be read, as when its class can't be found; a job that doesn't
+     * exist gives null
      */
     public JobDetail retrieveJob(JobKey jobKey, T jedis) throws JobPersistenceException{
         final String jobHashKey = redisSchema.jobHashKey(jobKey);
@@ -302,7 +303,13 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
             // desired job does not exist
             return null;
         }
-        JobDetailImpl jobDetail = mapper.convertValue(jobDetailMap, JobDetailImpl.class);
+        final JobDetailImpl jobDetail;
+        try {
+            jobDetail = mapper.convertValue(jobDetailMap, JobDetailImpl.class);
+        } catch (IllegalArgumentException e) {
+            // Jackson loads the job's class, and fails this way if it can't be found
+            throw new JobPersistenceException(String.format("Could not read job %s: %s", jobKey, e.getMessage()), e);
+        }
         jobDetail.setKey(jobKey);
 
         final Map<String, String> jobData = jedis.hgetAll(jobDataMapHashKey);
@@ -484,7 +491,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param triggerKey the trigger key
      * @param jedis a thread-safe Redis connection
      * @return the requested {@link org.quartz.spi.OperableTrigger} if it exists; null if it does not
-     * @throws JobPersistenceException if the trigger's class can't be found
+     * @throws JobPersistenceException if the trigger's class can't be found, or the trigger can't be read
      */
     public OperableTrigger retrieveTrigger(TriggerKey triggerKey, T jedis) throws JobPersistenceException{
         final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
@@ -500,7 +507,13 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
             throw new JobPersistenceException(String.format("Could not find class %s for trigger.", triggerMap.get(TRIGGER_CLASS)), e);
         }
         triggerMap.remove(TRIGGER_CLASS);
-        OperableTrigger operableTrigger = (OperableTrigger) mapper.convertValue(triggerMap, triggerClass);
+        final OperableTrigger operableTrigger;
+        try {
+            operableTrigger = (OperableTrigger) mapper.convertValue(triggerMap, triggerClass);
+        } catch (IllegalArgumentException e) {
+            throw new JobPersistenceException(
+                    String.format("Could not read trigger %s: %s", triggerKey, e.getMessage()), e);
+        }
         operableTrigger.setFireInstanceId(schedulerInstanceId + "-" + operableTrigger.getKey() + "-" + operableTrigger.getStartTime().getTime());
         final Map<String, String> jobData = jedis.hgetAll(redisSchema.triggerDataMapHashKey(triggerKey));
         if (jobData != null && !jobData.isEmpty()){
