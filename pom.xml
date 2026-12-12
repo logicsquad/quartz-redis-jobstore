@@ -4,7 +4,7 @@
 
     <groupId>net.logicsquad</groupId>
     <artifactId>quartz-redis-jobstore</artifactId>
-    <version>2.1-SNAPSHOT</version>
+    <version>2.1</version>
     <packaging>jar</packaging>
     <name>quartz-redis-jobstore</name>
     <description>A Quartz Scheduler JobStore using Redis or Valkey.</description>
@@ -63,7 +63,7 @@
         <central.autoPublish>true</central.autoPublish>
         <!-- The time stamped on the jars' entries, so that the jars can be rebuilt
             byte for byte -->
-        <project.build.outputTimestamp>2026-12-12T00:00:00Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-13T00:00:00Z</project.build.outputTimestamp>
         <!-- The coverage profile's JaCoCo puts its agent in this, for Surefire's
             argLine; otherwise it stays empty -->
         <argLine></argLine>
