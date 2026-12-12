@@ -16,7 +16,6 @@
 // Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz;
 
-import net.jodah.concurrentunit.Waiter;
 import net.joelinn.junit.Retry;
 import net.joelinn.quartz.jobstore.RedisJobStoreSchema;
 import org.hamcrest.Matchers;
@@ -33,7 +32,7 @@ import redis.clients.jedis.Jedis;
 
 import java.util.List;
 import java.util.Properties;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.fail;
 import static net.joelinn.quartz.TestUtils.createCronTrigger;
@@ -55,7 +54,7 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
     private RedisJobStoreSchema schema;
 
     private static String jobThreadName;
-    private static Waiter jobStartWaiter;
+    private static volatile CountDownLatch jobStarted;
 
     @BeforeEach
     @Override
@@ -100,25 +99,27 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
         final String triggerName = "test-trigger";
         CronTrigger trigger = createCronTrigger(triggerName, "group", "* * * * * ?");
 
-        Waiter waiter = new Waiter();
-        scheduler.getListenerManager().addTriggerListener(new CompleteListener(waiter), NameMatcher.triggerNameEquals(triggerName));
+        CountDownLatch done = new CountDownLatch(1);
+        scheduler.getListenerManager().addTriggerListener(new CompleteListener(done),
+                NameMatcher.triggerNameEquals(triggerName));
         scheduler.scheduleJob(job, trigger);
 
-        waiter.await(1500);
+        await(done, 1500);
 
         try (Jedis jedis = jedisPool.getResource()) {
             assertThat(jedis.get(KEY_ID), equalTo(scheduler.getSchedulerInstanceId()));
         }
 
         scheduler.shutdown(true);
-        waiter = new Waiter();
-        scheduler2.getListenerManager().addTriggerListener(new CompleteListener(waiter), NameMatcher.triggerNameEquals(triggerName));
+        done = new CountDownLatch(1);
+        scheduler2.getListenerManager().addTriggerListener(new CompleteListener(done),
+                NameMatcher.triggerNameEquals(triggerName));
         if (log.isDebugEnabled()) {
             log.debug("Starting second scheduler.");
         }
         scheduler2.start();
 
-        waiter.await(1500);
+        await(done, 1500);
 
         try (Jedis jedis = jedisPool.getResource()) {
             assertThat(jedis.get(KEY_ID), equalTo(scheduler2.getSchedulerInstanceId()));
@@ -148,9 +149,9 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
         final String triggerName = "test-trigger";
         CronTrigger trigger = createCronTrigger(triggerName, "group", "* * * * * ?");
 
-        jobStartWaiter = new Waiter();
+        jobStarted = new CountDownLatch(1);
         scheduler.scheduleJob(job, trigger);
-        jobStartWaiter.await(1500, TimeUnit.MILLISECONDS);
+        await(jobStarted, 1500);
 
         scheduler.shutdown(false);
         getThreadByName(jobThreadName).interrupt();
@@ -163,8 +164,9 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
             assertThat("job still blocked", jedis.sismember(schema.blockedJobsSet(), schema.jobHashKey(job.getKey())), equalTo(true));
         }
 
+        jobStarted = new CountDownLatch(1);
         scheduler2.start();
-        jobStartWaiter.await(1500, TimeUnit.MILLISECONDS);
+        await(jobStarted, 1500);
 
         getThreadByName(jobThreadName).interrupt();
 
@@ -205,8 +207,8 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
                 if (log.isDebugEnabled()) {
                     log.debug("Completed job on behalf of scheduler {} at {}", schedulerID, System.currentTimeMillis());
                 }
-                if (jobStartWaiter != null) {
-                    jobStartWaiter.resume();
+                if (jobStarted != null) {
+                    jobStarted.countDown();
                 }
                 JobDataMap dataMap = context.getMergedJobDataMap();
                 if (dataMap.containsKey("sleep")) {

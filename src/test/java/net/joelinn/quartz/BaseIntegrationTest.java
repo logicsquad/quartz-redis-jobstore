@@ -16,7 +16,6 @@
 // Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz;
 
-import net.jodah.concurrentunit.Waiter;
 import net.joelinn.quartz.jobstore.RedisJobStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,8 +32,12 @@ import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.util.Pool;
 
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * @author Joe Linn
@@ -155,11 +158,23 @@ public abstract class BaseIntegrationTest {
     }
 
 
-    protected class CompleteListener implements TriggerListener {
-        private final Waiter waiter;
+    /**
+     * Waits for the latch to count down, failing the test if it doesn't within the time given.
+     */
+    protected static void await(final CountDownLatch latch, final long timeoutMillis) throws InterruptedException {
+        assertTrue(latch.await(timeoutMillis, TimeUnit.MILLISECONDS),
+                () -> latch.getCount() + " count-downs still awaited after " + timeoutMillis + " ms");
+    }
 
-        protected CompleteListener(Waiter waiter) {
-            this.waiter = waiter;
+
+    /**
+     * Counts down a latch each time the trigger it listens to completes.
+     */
+    protected class CompleteListener implements TriggerListener {
+        private final CountDownLatch completed;
+
+        protected CompleteListener(CountDownLatch completed) {
+            this.completed = completed;
         }
 
         @Override
@@ -184,16 +199,19 @@ public abstract class BaseIntegrationTest {
 
         @Override
         public void triggerComplete(Trigger trigger, JobExecutionContext context, Trigger.CompletedExecutionInstruction triggerInstructionCode) {
-            waiter.resume();
+            completed.countDown();
         }
     }
 
 
+    /**
+     * Counts down a latch each time the trigger it listens to misfires.
+     */
     protected class MisfireListener implements TriggerListener {
-        private final Waiter waiter;
+        private final CountDownLatch misfired;
 
-        protected MisfireListener(Waiter waiter) {
-            this.waiter = waiter;
+        protected MisfireListener(CountDownLatch misfired) {
+            this.misfired = misfired;
         }
 
         @Override
@@ -213,7 +231,7 @@ public abstract class BaseIntegrationTest {
 
         @Override
         public void triggerMisfired(Trigger trigger) {
-            waiter.resume();
+            misfired.countDown();
         }
 
         @Override

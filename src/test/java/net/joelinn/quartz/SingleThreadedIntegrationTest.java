@@ -16,13 +16,14 @@
 // Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz;
 
-import net.jodah.concurrentunit.Waiter;
 import org.junit.jupiter.api.Test;
 import org.quartz.CronTrigger;
 import org.quartz.JobDetail;
 import org.quartz.SimpleTrigger;
 import org.quartz.TriggerBuilder;
 import org.quartz.impl.matchers.NameMatcher;
+
+import java.util.concurrent.CountDownLatch;
 
 import static net.joelinn.quartz.TestUtils.createCronTrigger;
 import static net.joelinn.quartz.TestUtils.createJob;
@@ -45,14 +46,15 @@ public class SingleThreadedIntegrationTest extends BaseIntegrationTest {
 
         JobDetail sleepJob = createJob(SleepJob.class, "sleepJob", "twoGroup");
         CronTrigger sleepTrigger = createCronTrigger("sleepTrigger", "twoGroup", everySecond);
-        Waiter waiter = new Waiter();
+        CountDownLatch done = new CountDownLatch(1);
         scheduler.scheduleJob(sleepJob, sleepTrigger);
         scheduler.scheduleJob(jobDetail, trigger);
 
-        scheduler.getListenerManager().addTriggerListener(new MisfireListener(waiter), NameMatcher.triggerNameEquals(triggerName));
+        scheduler.getListenerManager().addTriggerListener(new MisfireListener(done),
+                NameMatcher.triggerNameEquals(triggerName));
 
         // wait for MisfireListener.triggerMisfired() to be called
-        waiter.await(2500);
+        await(done, 2500);
     }
 
 
@@ -63,11 +65,12 @@ public class SingleThreadedIntegrationTest extends BaseIntegrationTest {
 
         SimpleTrigger trigger = TriggerBuilder.newTrigger().withSchedule(simpleSchedule().withRepeatCount(0).withIntervalInMilliseconds(200)).build();
 
-        Waiter waiter = new Waiter();
-        scheduler.getListenerManager().addTriggerListener(new CompleteListener(waiter), NameMatcher.triggerNameEquals(trigger.getKey().getName()));
+        CountDownLatch done = new CountDownLatch(1);
+        scheduler.getListenerManager().addTriggerListener(new CompleteListener(done),
+                NameMatcher.triggerNameEquals(trigger.getKey().getName()));
 
         scheduler.scheduleJob(jobDetail, trigger);
 
-        waiter.await(2000);
+        await(done, 2000);
     }
 }

@@ -16,7 +16,6 @@
 // Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz;
 
-import net.jodah.concurrentunit.Waiter;
 import org.junit.jupiter.api.Test;
 import org.quartz.CronTrigger;
 import org.quartz.JobDetail;
@@ -24,6 +23,7 @@ import org.quartz.impl.matchers.NameMatcher;
 import redis.clients.jedis.Jedis;
 
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
 
 import static net.joelinn.quartz.TestUtils.createCronTrigger;
 import static net.joelinn.quartz.TestUtils.createJob;
@@ -51,12 +51,13 @@ public class MultiThreadedIntegrationTest extends BaseIntegrationTest {
         final String triggerName = "trigger1";
         CronTrigger trigger = createCronTrigger(triggerName, "oneGroup", "* * * * * ?");
 
-        Waiter waiter = new Waiter();
+        CountDownLatch done = new CountDownLatch(1);
         scheduler.scheduleJob(jobDetail, trigger);
-        scheduler.getListenerManager().addTriggerListener(new CompleteListener(waiter), NameMatcher.triggerNameEquals(triggerName));
+        scheduler.getListenerManager().addTriggerListener(new CompleteListener(done),
+                NameMatcher.triggerNameEquals(triggerName));
 
         // wait for CompleteListener.triggerComplete() to be called
-        waiter.await(1500);
+        await(done, 1500);
     }
 
 
@@ -73,11 +74,12 @@ public class MultiThreadedIntegrationTest extends BaseIntegrationTest {
                 .build();
         scheduler.setJobFactory(new RedisJobFactory());
         scheduler.scheduleJob(jobDetail, trigger);
-        Waiter waiter = new Waiter();
-        scheduler.getListenerManager().addTriggerListener(new CompleteListener(waiter), NameMatcher.triggerNameEquals(triggerName));
+        CountDownLatch done = new CountDownLatch(1);
+        scheduler.getListenerManager().addTriggerListener(new CompleteListener(done),
+                NameMatcher.triggerNameEquals(triggerName));
 
         // wait for CompleteListener.triggerComplete() to be called
-        waiter.await(1500);
+        await(done, 1500);
 
         try (Jedis jedis = jedisPool.getResource()) {
             assertThat(jedis.get("foo"), equalTo("bar"));
@@ -94,12 +96,13 @@ public class MultiThreadedIntegrationTest extends BaseIntegrationTest {
                 .forJob(job1)
                 .build();
 
-        Waiter waiter = new Waiter();
-        scheduler.getListenerManager().addTriggerListener(new CompleteListener(waiter), NameMatcher.triggerNameEquals(trigger1.getKey().getName()));
+        CountDownLatch done = new CountDownLatch(2);
+        scheduler.getListenerManager().addTriggerListener(new CompleteListener(done),
+                NameMatcher.triggerNameEquals(trigger1.getKey().getName()));
         scheduler.scheduleJob(job1, trigger1);
         //scheduler.scheduleJob(trigger2);
 
-        waiter.await(6000, 2);
+        await(done, 6000);
 
         assertThat(SingletonSleepJob.concurrentExecutions.get(), equalTo(0));
     }
