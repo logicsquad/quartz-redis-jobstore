@@ -102,7 +102,7 @@ Each property's name starts with `org.quartz.jobStore.`:
 | `keyDelimiter` | `:` | The delimiter between the parts of a key |
 | `lockTimeout` | `30000` | How long the store's lock lasts if it isn't released, in milliseconds |
 | `misfireThreshold` | `60000` | How late a trigger can be before it has misfired, in milliseconds |
-| `clusterCheckinInterval` | `240000` | How long a scheduler can go without being active before the others release the triggers it holds, in milliseconds |
+| `clusterCheckinInterval` | `240000` | How long a scheduler can go without checking in, as it does each time it acquires triggers, before the triggers it holds are released, including those it held before a restart, in milliseconds |
 | `conTimeout` | `3000` | How long to wait for a connection to Redis, in milliseconds |
 | `soTimeout` | `3000` | How long to wait for a reply from Redis, in milliseconds |
 | `maxTotal` | `8` | The largest number of connections in the pool, or in each node's pool in a cluster |

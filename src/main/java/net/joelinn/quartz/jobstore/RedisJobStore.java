@@ -208,8 +208,10 @@ public class RedisJobStore implements JobStore {
 
 
     /**
-     * Sets how long a scheduler sharing the store may go without checking in before it's taken as dead, and the
-     * triggers it acquired are released.
+     * Sets how long a scheduler sharing the store may go without checking in before it's taken as stopped, and the
+     * triggers it held are released. A restarted scheduler's triggers from before the restart are released when
+     * this interval has passed since it last checked in. A scheduler checks in each time it acquires triggers, which
+     * it does at least once in Quartz's idle wait time, 30 seconds by default, unless all its threads are busy.
      *
      * @param interval the interval in milliseconds (240,000 unless set)
      */

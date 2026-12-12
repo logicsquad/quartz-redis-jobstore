@@ -104,9 +104,17 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     protected final SchedulerSignaler signaler;
 
     /**
-     * The scheduler's instance id, with which it locks the triggers it acquires
+     * The scheduler's instance id
      */
     protected final String schedulerInstanceId;
+
+    /**
+     * Identifies this run of the scheduler, the store's life from its start to its shutdown: the instance id, and a
+     * UUID. The run checks in, locks the triggers it acquires and blocks the non-concurrent jobs it runs under this
+     * id, so that a scheduler restarted, or another given the same instance id, is another run, and what a run held
+     * is released once it stops checking in.
+     */
+    protected final String runId;
 
     /**
      * How long, in milliseconds, the store's lock lasts if the scheduler holding it doesn't release it
@@ -114,8 +122,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     protected final int lockTimeout;
 
     /**
-     * How long, in milliseconds, a scheduler's lock on a trigger it acquired lasts, and so how often orphaned
-     * triggers are released
+     * How long, in milliseconds, a scheduler's lock on a trigger it acquired lasts, and so how often triggers whose
+     * locks have expired are released, besides whenever a scheduler stops checking in
      */
     protected final int TRIGGER_LOCK_TIMEOUT = 10 * 60 * 1000;  // 10 minutes in milliseconds
 
@@ -145,6 +153,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     public AbstractRedisStorage(RedisJobStoreSchema redisSchema, ObjectMapper mapper, SchedulerSignaler signaler, String schedulerInstanceId, int lockTimeout) {
         this.signaler = signaler;
         this.schedulerInstanceId = schedulerInstanceId;
+        this.runId = schedulerInstanceId + ":" + UUID.randomUUID();
         this.redisSchema = redisSchema;
         this.mapper = mapper;
         this.lockTimeout = lockTimeout;
@@ -924,17 +933,13 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
-     * Determine if the instance with the given id has been active in the last 4 minutes
-     * @param instanceId the instance to check
+     * Determine if the scheduler run with the given id has checked in within the cluster check interval
+     * @param instanceId the run's id, or the instance id with which an earlier version checked in
      * @param jedis a thread-safe Redis connection
-     * @return true if the instance with the given id has been active in the last 4 minutes
+     * @return true if the run has checked in within the cluster check interval
      */
     protected boolean isActiveInstance(String instanceId, T jedis) {
-        boolean isActive = ( System.currentTimeMillis() - getLastInstanceActiveTime(instanceId, jedis) < clusterCheckInterval);
-        if (!isActive) {
-            removeLastInstanceActiveTime(instanceId, jedis);
-        }
-        return isActive;
+        return System.currentTimeMillis() - getLastInstanceActiveTime(instanceId, jedis) < clusterCheckInterval;
     }
 
     /**
@@ -957,18 +962,29 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
-     * Release triggers currently held by schedulers which have ceased to function
+     * Release the triggers held by scheduler runs that have stopped checking in, and those whose locks have expired:
+     * whenever a run's check-in has lapsed, and otherwise every {@link #TRIGGER_LOCK_TIMEOUT}. A lapsed run's check-in
+     * is then removed. A scheduler restarted is another run, so what it held before the restart is released once its
+     * last run lapses, whatever its instance id.
      * @param jedis a thread-safe Redis connection
      * @throws JobPersistenceException if a trigger's state couldn't be changed
      */
     protected void releaseTriggersCron(T jedis) throws JobPersistenceException {
-        // has it been more than 10 minutes since we last released orphaned triggers
-        // or is this the first check upon initialization
-        if(isTriggerLockTimeoutExceeded(jedis) || !isActiveInstance(schedulerInstanceId, jedis)){
+        final long now = System.currentTimeMillis();
+        final List<String> lapsedRuns = new ArrayList<>();
+        for (Map.Entry<String, String> checkIn : jedis.hgetAll(redisSchema.lastInstanceActiveTime()).entrySet()) {
+            if (now - Long.parseLong(checkIn.getValue()) >= clusterCheckInterval) {
+                lapsedRuns.add(checkIn.getKey());
+            }
+        }
+        if (!lapsedRuns.isEmpty() || isTriggerLockTimeoutExceeded(jedis)) {
             releaseOrphanedTriggers(RedisTriggerState.ACQUIRED, RedisTriggerState.WAITING, jedis);
             releaseOrphanedTriggers(RedisTriggerState.BLOCKED, RedisTriggerState.WAITING, jedis);
             releaseOrphanedTriggers(RedisTriggerState.PAUSED_BLOCKED, RedisTriggerState.PAUSED, jedis);
-            settLastTriggerReleaseTime(System.currentTimeMillis(), jedis);
+            settLastTriggerReleaseTime(now, jedis);
+        }
+        for (String lapsedRun : lapsedRuns) {
+            removeLastInstanceActiveTime(lapsedRun, jedis);
         }
     }
 
@@ -1058,25 +1074,25 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
-     * Lock the trigger with the given key to the current jobstore instance
+     * Lock the trigger with the given key to this scheduler run
      * @param triggerKey the key of the desired trigger
      * @param jedis a thread-safe Redis connection
      * @return true if lock was acquired successfully; false otherwise
      */
     protected boolean lockTrigger(TriggerKey triggerKey, T jedis){
-        return "OK".equals(jedis.set(redisSchema.triggerLockKey(triggerKey), schedulerInstanceId,
+        return "OK".equals(jedis.set(redisSchema.triggerLockKey(triggerKey), runId,
                 SetParams.setParams().nx().px(TRIGGER_LOCK_TIMEOUT)));
     }
 
     /**
-     * Determine if this scheduler holds the lock on the given trigger: if it acquired the trigger, and no other
-     * scheduler has since taken it as stopped and released the trigger
+     * Determine if this scheduler run holds the lock on the given trigger: if it acquired the trigger, and no other
+     * scheduler has since taken this run as stopped and released it
      * @param triggerKey the key of the trigger
      * @param jedis a thread-safe Redis connection
-     * @return true if this scheduler holds the trigger's lock
+     * @return true if this run holds the trigger's lock
      */
     protected boolean holdsTrigger(TriggerKey triggerKey, T jedis) {
-        return schedulerInstanceId.equals(jedis.get(redisSchema.triggerLockKey(triggerKey)));
+        return runId.equals(jedis.get(redisSchema.triggerLockKey(triggerKey)));
     }
 
     /**
@@ -1099,8 +1115,9 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     // zrangeByScoreWithScores() with a limit is deprecated in favour of ZRANGE ... BYSCORE, which needs Redis 6.2
     @SuppressWarnings("deprecation")
     public List<OperableTrigger> acquireNextTriggers(long noLaterThan, int maxCount, long timeWindow, T jedis) throws JobPersistenceException {
+        // This run checks in first, so that it never takes itself as stopped
+        setLastInstanceActiveTime(runId, System.currentTimeMillis(), jedis);
         releaseTriggersCron(jedis);
-        setLastInstanceActiveTime(schedulerInstanceId, System.currentTimeMillis(), jedis);
         List<OperableTrigger> acquiredTriggers = new ArrayList<>();
         boolean retry;
         do{
@@ -1154,8 +1171,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                         acquiredJobHashKeysForNoConcurrentExec.add(jobHashKey);
                     }
                 }
-                // acquire the trigger, and lock it to this scheduler, so that it's released only if this scheduler
-                // stops, and no other scheduler fires it
+                // acquire the trigger, and lock it to this run, so that it's released only if this run stops, and no
+                // other run fires it
                 setTriggerState(RedisTriggerState.ACQUIRED, triggerTuple.getScore(), triggerTuple.getElement(), jedis);
                 lockTrigger(trigger.getKey(), jedis);
                 acquiredTriggers.add(trigger);

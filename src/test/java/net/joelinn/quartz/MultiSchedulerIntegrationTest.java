@@ -158,9 +158,13 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
 
         try (Jedis jedis = jedisPool.getResource()) {
             assertThat(jedis.get(KEY_ID), equalTo(scheduler.getSchedulerInstanceId()));
-            assertThat(jedis.exists(schema.lastInstanceActiveTime()), equalTo(true));
-            assertThat(jedis.hexists(schema.lastInstanceActiveTime(), scheduler.getSchedulerInstanceId()), equalTo(true));
-            jedis.hset(schema.lastInstanceActiveTime(), scheduler.getSchedulerInstanceId(), String.valueOf(System.currentTimeMillis() - 5 * 60_000));
+            // The scheduler checked in as its run: its instance id, then a UUID
+            final String run = scheduler.getSchedulerInstanceId() + ":";
+            final List<String> checkIns = jedis.hkeys(schema.lastInstanceActiveTime()).stream()
+                    .filter(checkIn -> checkIn.startsWith(run)).toList();
+            assertThat(checkIns, Matchers.hasSize(1));
+            jedis.hset(schema.lastInstanceActiveTime(), checkIns.get(0),
+                    String.valueOf(System.currentTimeMillis() - 5 * 60_000));
             assertThat("job still blocked", jedis.sismember(schema.blockedJobsSet(), schema.jobHashKey(job.getKey())), equalTo(true));
         }
 

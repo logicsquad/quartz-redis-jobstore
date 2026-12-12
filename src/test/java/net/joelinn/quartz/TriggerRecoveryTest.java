@@ -23,26 +23,74 @@ import org.quartz.SchedulerConfigException;
 import org.quartz.Trigger;
 import org.quartz.TriggerKey;
 import org.quartz.impl.triggers.CronTriggerImpl;
+import org.quartz.spi.OperableTrigger;
 import org.quartz.spi.SchedulerSignaler;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.mock;
 
 /**
- * How the triggers that a scheduler holds are kept while it checks in.
+ * How the triggers that a scheduler held are released once it stops checking in, and only then.
  */
 public class TriggerRecoveryTest extends BaseTest {
+    /** The instance id of the store that {@link BaseTest} makes */
+    private static final String FIRST = "testJobStore1";
+
+    /** Long enough without checking in for a scheduler to be taken as dead */
+    private static final long LAPSED = 5 * 60_000;
+
     private final List<RedisJobStore> stores = new ArrayList<>();
 
     @AfterEach
     public void shutDownStores() {
         stores.forEach(RedisJobStore::shutdown);
+    }
+
+    @Test
+    public void aLapsedSchedulersAcquiredTriggerIsReleasedAtTheNextAcquisition() throws Exception {
+        final RedisJobStore other = newStore("other");
+        assertThat(acquire(other), empty());
+        final CronTriggerImpl trigger = storeJobAndTrigger("job", false, "trigger");
+        assertThat(acquire(jobStore), contains(trigger.getKey()));
+
+        lapse(FIRST);
+
+        assertThat(acquire(other), contains(trigger.getKey()));
+        assertFalse(jedis.hkeys(schema.lastInstanceActiveTime()).stream().anyMatch(this::isFirstsCheckIn),
+                "the lapsed scheduler's check-in is still kept");
+    }
+
+    @Test
+    public void aLapsedSchedulersAcquiredTriggerForANonConcurrentJobIsReleasedAtTheNextAcquisition() throws Exception {
+        final RedisJobStore other = newStore("other");
+        assertThat(acquire(other), empty());
+        final CronTriggerImpl trigger = storeJobAndTrigger("job", true, "trigger");
+        assertThat(acquire(jobStore), contains(trigger.getKey()));
+
+        lapse(FIRST);
+
+        assertThat(acquire(other), contains(trigger.getKey()));
+    }
+
+    @Test
+    public void aLapsedSchedulersBlockedTriggersAreReleasedAtTheNextAcquisition() throws Exception {
+        final RedisJobStore other = newStore("other");
+        assertThat(acquire(other), empty());
+        final List<CronTriggerImpl> triggers = fireNonConcurrentJob(jobStore);
+
+        lapse(FIRST);
+
+        assertThat(acquire(other), anyOf(contains(triggers.get(0).getKey()), contains(triggers.get(1).getKey())));
     }
 
     @Test
@@ -55,6 +103,61 @@ public class TriggerRecoveryTest extends BaseTest {
         assertThat(acquire(other), empty());
         assertThat(acquire(jobStore), empty());
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    @Test
+    public void aSchedulerThatLapsedKeepsItsOwnBlockedTriggers() throws Exception {
+        final List<CronTriggerImpl> triggers = fireNonConcurrentJob(jobStore);
+
+        lapse(FIRST);
+
+        assertThat(acquire(jobStore), empty());
+        for (CronTriggerImpl trigger : triggers) {
+            assertEquals(Trigger.TriggerState.BLOCKED, jobStore.getTriggerState(trigger.getKey()));
+        }
+    }
+
+    @Test
+    public void aSchedulerRestartedWithTheSameIdGetsTheTriggerItsLastRunHeldOnceThatRunLapses() throws Exception {
+        final CronTriggerImpl trigger = storeJobAndTrigger("job", false, "trigger");
+        assertThat(acquire(jobStore), contains(trigger.getKey()));
+        final long restartedAt = restartTime();
+
+        final RedisJobStore restarted = newStore(FIRST);
+        assertThat(acquire(restarted), empty());
+
+        lapseCheckInsBefore(restartedAt);
+
+        assertThat(acquire(restarted), contains(trigger.getKey()));
+    }
+
+    @Test
+    public void aSchedulerRestartedWithTheSameIdRunsTheJobItsLastRunWasRunningOnceThatRunLapses() throws Exception {
+        final List<CronTriggerImpl> triggers = fireNonConcurrentJob(jobStore);
+        final long restartedAt = restartTime();
+
+        final RedisJobStore restarted = newStore(FIRST);
+        assertThat(acquire(restarted), empty());
+
+        lapseCheckInsBefore(restartedAt);
+
+        assertThat(acquire(restarted), anyOf(contains(triggers.get(0).getKey()), contains(triggers.get(1).getKey())));
+    }
+
+    @Test
+    public void aSchedulerDoesntFireATriggerReleasedFromIt() throws Exception {
+        final RedisJobStore other = newStore("other");
+        assertThat(acquire(other), empty());
+        storeJobAndTrigger("job", false, "trigger");
+        final List<OperableTrigger> acquired = jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+        assertThat(acquired, hasSize(1));
+        lapse(FIRST);
+        final List<OperableTrigger> acquiredByOther =
+                other.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+        assertThat(acquiredByOther, hasSize(1));
+
+        assertThat(jobStore.triggersFired(acquired), empty());
+        assertThat(other.triggersFired(acquiredByOther), hasSize(1));
     }
 
     /**
@@ -93,5 +196,59 @@ public class TriggerRecoveryTest extends BaseTest {
         }
         storeJobAndTriggers(job, triggers.toArray(new Trigger[0]));
         return triggers.get(0);
+    }
+
+    /**
+     * Has the given store fire one of a non-concurrent job's two triggers, leaving both blocked while the job runs.
+     */
+    private List<CronTriggerImpl> fireNonConcurrentJob(final RedisJobStore store) throws Exception {
+        storeJobAndTrigger("nonConcurrentJob", true, "trigger1", "trigger2");
+        final List<CronTriggerImpl> triggers = List.of(
+                (CronTriggerImpl) store.retrieveTrigger(TriggerKey.triggerKey("trigger1", "group")),
+                (CronTriggerImpl) store.retrieveTrigger(TriggerKey.triggerKey("trigger2", "group")));
+        final List<OperableTrigger> acquired = store.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+        assertThat(acquired, hasSize(1));
+        assertThat(store.triggersFired(acquired), hasSize(1));
+        for (CronTriggerImpl trigger : triggers) {
+            assertEquals(Trigger.TriggerState.BLOCKED, store.getTriggerState(trigger.getKey()));
+        }
+        return triggers;
+    }
+
+    /**
+     * Gives a time after the first store's last check-in, and before a restarted store's first.
+     */
+    private static long restartTime() throws InterruptedException {
+        Thread.sleep(5);
+        final long time = System.currentTimeMillis();
+        Thread.sleep(5);
+        return time;
+    }
+
+    private boolean isFirstsCheckIn(final String checkIn) {
+        return checkIn.equals(FIRST) || checkIn.startsWith(FIRST + ":");
+    }
+
+    /**
+     * Makes it as if the scheduler with the given instance id hasn't checked in for {@link #LAPSED}.
+     */
+    private void lapse(final String instanceId) {
+        for (String checkIn : jedis.hkeys(schema.lastInstanceActiveTime())) {
+            if (checkIn.equals(instanceId) || checkIn.startsWith(instanceId + ":")) {
+                jedis.hset(schema.lastInstanceActiveTime(), checkIn,
+                        Long.toString(System.currentTimeMillis() - LAPSED));
+            }
+        }
+    }
+
+    /**
+     * Makes it as if every scheduler that last checked in before the given time hasn't since, for {@link #LAPSED}.
+     */
+    private void lapseCheckInsBefore(final long time) {
+        for (Map.Entry<String, String> checkIn : jedis.hgetAll(schema.lastInstanceActiveTime()).entrySet()) {
+            if (Long.parseLong(checkIn.getValue()) < time) {
+                jedis.hset(schema.lastInstanceActiveTime(), checkIn.getKey(), Long.toString(time - LAPSED));
+            }
+        }
     }
 }

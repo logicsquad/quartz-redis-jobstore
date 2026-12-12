@@ -653,7 +653,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
                 continue;
             }
             if (!holdsTrigger(trigger.getKey(), jedis)) {
-                // another scheduler took this one as stopped, and released the trigger
+                // another scheduler took this run as stopped, and released the trigger
                 logger.debug(String.format("Trigger %s was released from this scheduler.", triggerHashKey));
                 continue;
             }
@@ -704,7 +704,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
                         }
                     }
                 }
-                jedis.set(redisSchema.jobBlockedKey(job.getKey()), schedulerInstanceId);
+                jedis.set(redisSchema.jobBlockedKey(job.getKey()), runId);
                 jedis.sadd(redisSchema.blockedJobsSet(), jobHashKey);
             }
 
