@@ -1064,7 +1064,19 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @return true if lock was acquired successfully; false otherwise
      */
     protected boolean lockTrigger(TriggerKey triggerKey, T jedis){
-        return jedis.set(redisSchema.triggerLockKey(triggerKey), schedulerInstanceId, SetParams.setParams().nx().px(TRIGGER_LOCK_TIMEOUT)).equals("OK");
+        return "OK".equals(jedis.set(redisSchema.triggerLockKey(triggerKey), schedulerInstanceId,
+                SetParams.setParams().nx().px(TRIGGER_LOCK_TIMEOUT)));
+    }
+
+    /**
+     * Determine if this scheduler holds the lock on the given trigger: if it acquired the trigger, and no other
+     * scheduler has since taken it as stopped and released the trigger
+     * @param triggerKey the key of the trigger
+     * @param jedis a thread-safe Redis connection
+     * @return true if this scheduler holds the trigger's lock
+     */
+    protected boolean holdsTrigger(TriggerKey triggerKey, T jedis) {
+        return schedulerInstanceId.equals(jedis.get(redisSchema.triggerLockKey(triggerKey)));
     }
 
     /**
@@ -1142,12 +1154,10 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                         acquiredJobHashKeysForNoConcurrentExec.add(jobHashKey);
                     }
                 }
-                // acquire the trigger
+                // acquire the trigger, and lock it to this scheduler, so that it's released only if this scheduler
+                // stops, and no other scheduler fires it
                 setTriggerState(RedisTriggerState.ACQUIRED, triggerTuple.getScore(), triggerTuple.getElement(), jedis);
-                if (job != null && isJobConcurrentExecutionDisallowed(job.getJobClass())) {
-                    // setting the trigger state above will have removed any lock which was present, so we need to lock the trigger, again
-                    lockTrigger(trigger.getKey(), jedis);
-                }
+                lockTrigger(trigger.getKey(), jedis);
                 acquiredTriggers.add(trigger);
                 logger.debug(String.format("Trigger %s acquired", triggerTuple.getElement()));
             }

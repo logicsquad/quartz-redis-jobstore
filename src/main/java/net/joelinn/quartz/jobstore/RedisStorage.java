@@ -712,6 +712,11 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
                 }
                 continue;
             }
+            if (!holdsTrigger(trigger.getKey(), jedis)) {
+                // another scheduler took this one as stopped, and released the trigger
+                logger.debug(String.format("Trigger %s was released from this scheduler.", triggerHashKey));
+                continue;
+            }
             Calendar calendar = null;
             final String calendarName = trigger.getCalendarName();
             if(calendarName != null){
