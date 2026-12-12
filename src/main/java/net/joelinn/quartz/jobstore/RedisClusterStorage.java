@@ -178,16 +178,20 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
         Boolean triggerPausedResponse = jedis.sismember(redisSchema.pausedTriggerGroupsSet(), triggerGroupSetKey);
         Boolean jobPausedResponse = jedis.sismember(redisSchema.pausedJobGroupsSet(), redisSchema.jobGroupSetKey(trigger.getJobKey()));
 
+        final String jobHashKey = redisSchema.jobHashKey(trigger.getJobKey());
+        final long nextFireTime = trigger.getNextFireTime() != null ? trigger.getNextFireTime().getTime() : -1;
         if (triggerPausedResponse || jobPausedResponse) {
-            final long nextFireTime = trigger.getNextFireTime() != null ? trigger.getNextFireTime().getTime() : -1;
-            final String jobHashKey = redisSchema.jobHashKey(trigger.getJobKey());
             if (isBlockedJob(jobHashKey, jedis)) {
                 setTriggerState(RedisTriggerState.PAUSED_BLOCKED, (double) nextFireTime, triggerHashKey, jedis);
             } else {
                 setTriggerState(RedisTriggerState.PAUSED, (double) nextFireTime, triggerHashKey, jedis);
             }
         } else if (trigger.getNextFireTime() != null) {
-            setTriggerState(RedisTriggerState.WAITING, (double) trigger.getNextFireTime().getTime(), triggerHashKey, jedis);
+            if (isBlockedJob(jobHashKey, jedis)) {
+                setTriggerState(RedisTriggerState.BLOCKED, (double) nextFireTime, triggerHashKey, jedis);
+            } else {
+                setTriggerState(RedisTriggerState.WAITING, (double) nextFireTime, triggerHashKey, jedis);
+            }
         }
     }
 

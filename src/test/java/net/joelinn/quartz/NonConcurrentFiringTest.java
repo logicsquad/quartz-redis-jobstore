@@ -44,10 +44,7 @@ public class NonConcurrentFiringTest extends BaseTest {
     @Test
     public void firingBlocksTheJobsTriggersUntilItCompletes() throws Exception {
         final Date start = new Date(System.currentTimeMillis() + 1_000L);
-        final JobDetail job = JobBuilder.newJob(TestJobNonConcurrent.class)
-                .withIdentity("nonConcurrentJob", "nonConcurrentGroup")
-                .storeDurably()
-                .build();
+        final JobDetail job = nonConcurrentJob();
         final OperableTrigger fired = trigger("fired", job, start);
         final OperableTrigger other = trigger("other", job, new Date(start.getTime() + INTERVAL / 2));
         storeJobAndTriggers(job, fired, other);
@@ -70,6 +67,38 @@ public class NonConcurrentFiringTest extends BaseTest {
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(other.getKey()));
         final List<OperableTrigger> next = jobStore.acquireNextTriggers(start.getTime() + INTERVAL, 1, 0);
         assertThat(next.stream().map(Trigger::getKey).toList(), contains(other.getKey()));
+    }
+
+    @Test
+    public void aTriggerStoredWhileTheJobRunsIsBlockedUntilItCompletes() throws Exception {
+        final Date start = new Date(System.currentTimeMillis() + 1_000L);
+        final JobDetail job = nonConcurrentJob();
+        storeJobAndTriggers(job, trigger("fired", job, start));
+        final List<OperableTrigger> acquired = jobStore.acquireNextTriggers(start.getTime(), 1, 0);
+        assertThat(acquired, hasSize(1));
+        final List<TriggerFiredResult> results = jobStore.triggersFired(acquired);
+        assertThat(results, hasSize(1));
+
+        final OperableTrigger stored = trigger("stored", job, start);
+        jobStore.storeTrigger(stored, false);
+
+        assertEquals(Trigger.TriggerState.BLOCKED, jobStore.getTriggerState(stored.getKey()));
+        assertThat("no trigger of the job can be acquired while it runs",
+                jobStore.acquireNextTriggers(start.getTime() + INTERVAL, 2, 0), empty());
+
+        jobStore.triggeredJobComplete(acquired.get(0), results.get(0).getTriggerFiredBundle().getJobDetail(),
+                CompletedExecutionInstruction.NOOP);
+
+        assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(stored.getKey()));
+        final List<OperableTrigger> next = jobStore.acquireNextTriggers(start.getTime() + INTERVAL, 1, 0);
+        assertThat(next.stream().map(Trigger::getKey).toList(), contains(stored.getKey()));
+    }
+
+    private static JobDetail nonConcurrentJob() {
+        return JobBuilder.newJob(TestJobNonConcurrent.class)
+                .withIdentity("nonConcurrentJob", "nonConcurrentGroup")
+                .storeDurably()
+                .build();
     }
 
     /**
