@@ -54,6 +54,9 @@ public class TriggerRecoveryTest extends BaseTest {
     /** How long a scheduler's lock on a trigger lasts: the store's {@code TRIGGER_LOCK_TIMEOUT} */
     private static final long TRIGGER_LOCK_TIMEOUT = 10 * 60_000;
 
+    /** A cluster check-in interval short enough to pass in a test */
+    private static final long SHORT_CHECK_IN_INTERVAL = 1000;
+
     private final List<RedisJobStore> stores = new ArrayList<>();
 
     @AfterEach
@@ -174,6 +177,54 @@ public class TriggerRecoveryTest extends BaseTest {
     }
 
     @Test
+    public void aStartedSchedulerKeepsTheTriggersItAcquiredWhileAllItsThreadsAreBusy() throws Exception {
+        final RedisJobStore busy = newStore("busy", SHORT_CHECK_IN_INTERVAL);
+        final RedisJobStore other = newStore("other", SHORT_CHECK_IN_INTERVAL);
+        busy.schedulerStarted();
+        final CronTriggerImpl trigger = storeJobAndTrigger("job", false, "trigger");
+        final List<OperableTrigger> acquired = busy.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+        assertEquals(trigger.getKey(), acquired.get(0).getKey());
+
+        // with all its threads busy, the scheduler doesn't acquire again
+        Thread.sleep(SHORT_CHECK_IN_INTERVAL * 3 / 2);
+
+        assertThat(acquire(other), empty());
+        assertThat(busy.triggersFired(acquired), hasSize(1));
+    }
+
+    @Test
+    public void aStartedSchedulerKeepsItsBlockedTriggersWhileAllItsThreadsAreBusy() throws Exception {
+        final RedisJobStore busy = newStore("busy", SHORT_CHECK_IN_INTERVAL);
+        final RedisJobStore other = newStore("other", SHORT_CHECK_IN_INTERVAL);
+        busy.schedulerStarted();
+        final List<CronTriggerImpl> triggers = fireNonConcurrentJob(busy);
+
+        // with all its threads busy, the scheduler doesn't acquire again
+        Thread.sleep(SHORT_CHECK_IN_INTERVAL * 3 / 2);
+
+        assertThat(acquire(other), empty());
+        for (CronTriggerImpl trigger : triggers) {
+            assertTrue(isIn(RedisTriggerState.BLOCKED, trigger));
+        }
+    }
+
+    @Test
+    public void aStartedSchedulerChecksInUntilItShutsDown() throws Exception {
+        final RedisJobStore store = newStore("store", SHORT_CHECK_IN_INTERVAL);
+        final long started = System.currentTimeMillis();
+        store.schedulerStarted();
+
+        Thread.sleep(SHORT_CHECK_IN_INTERVAL);
+
+        assertTrue(lastCheckIn("store") > started + SHORT_CHECK_IN_INTERVAL / 2,
+                "the scheduler hasn't checked in since it started");
+        store.shutdown();
+        final long lastCheckIn = lastCheckIn("store");
+        Thread.sleep(SHORT_CHECK_IN_INTERVAL);
+        assertEquals(lastCheckIn, lastCheckIn("store"), "the scheduler checked in after it shut down");
+    }
+
+    @Test
     public void aSchedulerRestartedWithTheSameIdGetsTheTriggerItsLastRunHeldOnceThatRunLapses() throws Exception {
         final CronTriggerImpl trigger = storeJobAndTrigger("job", false, "trigger");
         assertThat(acquire(jobStore), contains(trigger.getKey()));
@@ -220,9 +271,18 @@ public class TriggerRecoveryTest extends BaseTest {
      * Makes a second store, as another scheduler sharing the first's Redis would have.
      */
     private RedisJobStore newStore(final String instanceId) throws SchedulerConfigException {
+        return newStore(instanceId, 4 * 60_000);
+    }
+
+    /**
+     * Makes a second store, as {@link #newStore(String)} does, with the given cluster check-in interval.
+     */
+    private RedisJobStore newStore(final String instanceId, final long clusterCheckinInterval)
+            throws SchedulerConfigException {
         final RedisJobStore store = new RedisJobStore();
         server.configure(store);
         store.setLockTimeout(2000);
+        store.setClusterCheckinInterval(clusterCheckinInterval);
         store.setInstanceId(instanceId);
         store.setDatabase(server.database(1));
         store.initialize(null, mock(SchedulerSignaler.class));
@@ -295,6 +355,16 @@ public class TriggerRecoveryTest extends BaseTest {
 
     private boolean isIn(final RedisTriggerState state, final Trigger trigger) {
         return jedis.zscore(schema.triggerStateKey(state), schema.triggerHashKey(trigger.getKey())) != null;
+    }
+
+    /**
+     * Gives the time at which the scheduler with the given instance id last checked in, or 0 if it hasn't.
+     */
+    private long lastCheckIn(final String instanceId) {
+        return jedis.hgetAll(schema.lastInstanceActiveTime()).entrySet().stream()
+                .filter(checkIn -> checkIn.getKey().startsWith(instanceId + ":"))
+                .mapToLong(checkIn -> Long.parseLong(checkIn.getValue()))
+                .max().orElse(0);
     }
 
     private boolean isFirstsCheckIn(final String checkIn) {

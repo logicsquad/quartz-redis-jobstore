@@ -1120,6 +1120,14 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
+     * Check this scheduler run in, so that the other schedulers sharing the store don't take it as stopped
+     * @param jedis a thread-safe Redis connection
+     */
+    public void checkIn(T jedis) {
+        setLastInstanceActiveTime(runId, System.currentTimeMillis(), jedis);
+    }
+
+    /**
      * Get a handle to the next trigger to be fired, and mark it as 'reserved'
      * by the calling scheduler.
      * <p>
@@ -1140,7 +1148,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     @SuppressWarnings("deprecation")
     public List<OperableTrigger> acquireNextTriggers(long noLaterThan, int maxCount, long timeWindow, T jedis) throws JobPersistenceException {
         // This run checks in first, so that it never takes itself as stopped
-        setLastInstanceActiveTime(runId, System.currentTimeMillis(), jedis);
+        checkIn(jedis);
         releaseTriggersCron(jedis);
         List<OperableTrigger> acquiredTriggers = new ArrayList<>();
         boolean retry;

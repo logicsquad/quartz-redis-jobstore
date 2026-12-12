@@ -35,6 +35,8 @@ import redis.clients.jedis.exceptions.JedisException;
 import redis.clients.jedis.util.Pool;
 
 import java.util.*;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -68,6 +70,11 @@ public class RedisJobStore implements JobStore {
      * Held shared by each operation, and exclusively by {@link #shutdown()}, which so waits for those in flight
      */
     private final ReentrantReadWriteLock operations = new ReentrantReadWriteLock();
+
+    /**
+     * Checks the scheduler in from a thread of the store's own, from when it starts until it shuts down
+     */
+    private ScheduledExecutorService checkIns;
 
     private static final String SHUT_DOWN = "The job store has shut down.";
 
@@ -210,8 +217,9 @@ public class RedisJobStore implements JobStore {
     /**
      * Sets how long a scheduler sharing the store may go without checking in before it's taken as stopped, and the
      * triggers it held are released. A restarted scheduler's triggers from before the restart are released when
-     * this interval has passed since it last checked in. A scheduler checks in each time it acquires triggers, which
-     * it does at least once in Quartz's idle wait time, 30 seconds by default, unless all its threads are busy.
+     * this interval has passed since it last checked in. A scheduler checks in each time it acquires triggers, and
+     * from when it starts until it shuts down, every quarter of this interval, from a thread of the store's own, so
+     * that it isn't taken as stopped while all its threads are busy.
      *
      * @param interval the interval in milliseconds (240,000 unless set)
      */
@@ -286,10 +294,40 @@ public class RedisJobStore implements JobStore {
     /**
      * Called by the QuartzScheduler to inform the <code>JobStore</code> that
      * the scheduler has started.
+     *
+     * <p>The store then checks the scheduler in every quarter of the cluster check-in interval, from a thread of its
+     * own, until it shuts down, as Quartz's JDBC store does, so that the other schedulers sharing it don't take it as
+     * stopped while all its threads are busy, and its scheduler thread doesn't acquire triggers.</p>
      */
     @Override
-    public void schedulerStarted() throws SchedulerException {
+    public synchronized void schedulerStarted() throws SchedulerException {
+        if (checkIns != null || shutDown) {
+            return;
+        }
+        checkIns = Executors.newSingleThreadScheduledExecutor(task -> {
+            final Thread thread = new Thread(task, "RedisJobStore-CheckIn-" + instanceId);
+            thread.setDaemon(true);
+            return thread;
+        });
+        checkIns.scheduleWithFixedDelay(this::checkIn, 0, Math.max(1, clusterCheckinInterval / 4),
+                TimeUnit.MILLISECONDS);
+    }
 
+    // A check-in that fails is made again at the next, and so mustn't throw, which would end them
+    private void checkIn() {
+        try {
+            doWithLock(new LockCallbackWithoutResult() {
+                @Override
+                public Void doWithLock(JedisCommands jedis) {
+                    storage.checkIn(jedis);
+                    return null;
+                }
+            }, "Could not check in.");
+        } catch (Exception e) {
+            if (!shutDown) {
+                logger.warn("Could not check the scheduler in.", e);
+            }
+        }
     }
 
     /**
@@ -298,7 +336,7 @@ public class RedisJobStore implements JobStore {
      */
     @Override
     public void schedulerPaused() {
-        // nothing to do
+        // nothing to do: the scheduler goes on checking in, for the jobs it's still running
     }
 
     /**
@@ -326,6 +364,12 @@ public class RedisJobStore implements JobStore {
     @SuppressWarnings("deprecation")
     public void shutdown() {
         shutDown = true;
+        synchronized (this) {
+            if (checkIns != null) {
+                // a check-in in flight is waited for below, as the other operations are
+                checkIns.shutdown();
+            }
+        }
         boolean quiet = false;
         // A thread in an operation itself, such as a listener told of a misfire, can't wait for the others to finish
         if (operations.getReadHoldCount() == 0) {
