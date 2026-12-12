@@ -1,46 +1,19 @@
 [![Build Status](https://github.com/logicsquad/quartz-redis-jobstore/actions/workflows/build.yml/badge.svg?branch=develop)](https://github.com/logicsquad/quartz-redis-jobstore/actions/workflows/build.yml)
+[![Maven Central](https://img.shields.io/maven-central/v/net.logicsquad/quartz-redis-jobstore)](https://central.sonatype.com/artifact/net.logicsquad/quartz-redis-jobstore)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 quartz-redis-jobstore
 =====================
 
-> **This is the [Logic Squad](https://logicsquad.net) fork of
-> quartz-redis-jobstore.** quartz-redis-jobstore was created by Joe
-> Linn, who developed and maintained it at
-> [jlinn/quartz-redis-jobstore](https://github.com/jlinn/quartz-redis-jobstore)
-> up to its 1.2.0 release in 2021. The original project no longer
-> appears to be under active development, so we're carrying it on
-> here, with our thanks to Joe for his work.
->
-> quartz-redis-jobstore 2.0 brings the store up to date with current
-> releases of Quartz, Jedis and Java, and is published as
-> `net.logicsquad:quartz-redis-jobstore`. It keeps the original's
-> package, `net.joelinn.quartz.jobstore`, and stores exactly what 1.2.0
-> stored in Redis. [Upgrading from 1.2.0](#upgrading-from-120) says
-> what has changed.
->
-> Lucee maintains another fork, published as
-> `org.lucee:quartz-redis-jobstore`. The two are separate projects,
-> though their version numbers overlap. All three artifacts share a
-> package, so a project should use only one of them.
+A [Quartz](https://www.quartz-scheduler.org) job store that keeps jobs,
+triggers and calendars in [Redis](https://redis.io) or
+[Valkey](https://valkey.io), on a single server, behind sentinels or in
+a cluster, so that they outlive a restart and several schedulers can
+share them.
 
-A [Quartz Scheduler](http://quartz-scheduler.org/) JobStore using [Redis](http://redis.io).
+## Quick start
+Add the dependency:
 
-This project was inspired by [redis-quartz](https://github.com/RedisLabs/redis-quartz), and provides similar functionality with some key differences:
-
-* Redis database and key prefix are configurable.
-* Redis' [recommended distributed locking method](http://redis.io/topics/distlock) is used.
-* A [test suite](https://github.com/logicsquad/quartz-redis-jobstore/tree/develop/src/test/java/net/joelinn/quartz) runs against a single Redis or Valkey server, and checks what the store reads and writes against data that 1.2.0 stored.
-
-## Requirements
-* Java 21 or higher
-* Quartz 2.5.2 or higher
-* Redis 6.0 or higher, or Valkey. The tests run against Redis 6.0.5 and
-  Valkey 9, each as a single node, as a master with a sentinel, and as
-  a cluster of one node.
-
-## Installation
-Maven dependency:
 ```xml
 <dependency>
     <groupId>net.logicsquad</groupId>
@@ -49,92 +22,304 @@ Maven dependency:
 </dependency>
 ```
 
-## Upgrading from 1.2.0
-2.0 stores exactly what 1.2.0 stored, in the same keys and fields. It
-reads the jobs, triggers and calendars that 1.2.0 left in Redis, and
-1.2.0 can read what 2.0 stores. The tests check both against data that
-1.2.0 stored. Beyond that:
-
-* **Coordinates.** Replace `net.joelinn:quartz-redis-jobstore` with
-  `net.logicsquad:quartz-redis-jobstore`. The package is unchanged, so
-  `org.quartz.jobStore.class` stays as it is. Don't keep both jars on
-  the classpath: they share a package.
-* **Java 21 and Quartz 2.5.2.** 2.0 implements the methods that Quartz
-  has added to `JobStore` since 2.2.1, which 1.2.0 doesn't, and stores
-  jobs as before although Quartz 2.5 renamed
-  `isConcurrentExectionDisallowed()`.
-* **Dependencies.** 2.0 depends on Jedis 8.1.0, Jackson 2.23 and SLF4J
-  2.0. With Jedis 8, `setJedisCluster()` takes a `JedisCluster`, and
-  `JedisClusterCommandsWrapper` is gone. A pool given to
-  `setJedisPool()` is still a `Pool<Jedis>`.
-* **Timeouts and pool size.** `conTimeout`, `soTimeout` and the new
-  `maxTotal` are properties, and apply in every mode. With nothing set,
-  a single node or a sentinel's master now waits 3,000 ms to connect or
-  for a reply, where 1.2.0 waited 2,000 ms.
-* **Failures.** A Redis that can't be reached, or is lost during an
-  operation, now fails with a `JobPersistenceException`, which Quartz's
-  callers catch, rather than with an unchecked
-  `JedisConnectionException`.
-
-## Configuration
-Set the store's properties in your `quartz.properties` file. At the
-least:
+Name the store and the Redis host in `quartz.properties`:
 
 ```properties
+org.quartz.threadPool.threadCount = 10
 org.quartz.jobStore.class = net.joelinn.quartz.jobstore.RedisJobStore
 org.quartz.jobStore.host = localhost
 ```
 
-Each property's name starts with `org.quartz.jobStore.`:
+Then start a scheduler as usual:
+
+```java
+Scheduler scheduler = StdSchedulerFactory.getDefaultScheduler();
+scheduler.start();
+```
+
+The store's package, `net.joelinn.quartz.jobstore`, is named after the
+project's original author: see [About this fork](#about-this-fork).
+
+## Requirements
+* Java 21 or later
+* Quartz 2.5.2 or later
+* Redis 6.0 or later, or Valkey. The tests run against Redis 6.0.5 and
+  Valkey 9, each as a single node, as a master behind a sentinel, and
+  as a cluster of one node.
+
+The store depends on Jedis 8.1, Jackson 2.23 and SLF4J 2.0. It leaves
+out org.json and Gson, which Jedis uses only in its RedisJSON commands
+and its multi-cluster failover, so an application that uses either
+adds it itself.
+
+## Configuration
+The store reads its properties from `quartz.properties`. Each name
+starts with `org.quartz.jobStore.`:
 
 | Property | Default | Description |
 | --- | --- | --- |
 | `class` | | `net.joelinn.quartz.jobstore.RedisJobStore` (required) |
-| `host` | | The Redis host (required). For a cluster or sentinels, a comma-separated list of hosts, each as `host` or `host:port`. |
+| `host` | | The Redis host (required). For sentinels or a cluster, a comma-separated list of hosts, each as `host` or `host:port`. |
 | `port` | `6379` | The Redis port, and the port of any listed host that doesn't give one |
-| `password` | none | The Redis password |
+| `password` | none | The Redis password. Through sentinels, the master's. |
 | `database` | `0` | The Redis database. A cluster always uses database 0. |
 | `ssl` | `false` | Whether to connect to a single node over TLS |
-| `redisCluster` | `false` | Whether `host` lists the nodes of a Redis cluster |
 | `redisSentinel` | `false` | Whether `host` lists Redis sentinels |
 | `masterGroupName` | none | The sentinels' master group name (required if `redisSentinel` is `true`) |
-| `keyPrefix` | none | A prefix for every key the store uses |
+| `redisCluster` | `false` | Whether `host` lists the nodes of a Redis cluster |
+| `keyPrefix` | none | A prefix for every key the store uses, prepended as it is |
 | `keyDelimiter` | `:` | The delimiter between the parts of a key |
 | `lockTimeout` | `30000` | How long the store's lock lasts if it isn't released, in milliseconds |
 | `misfireThreshold` | `60000` | How late a trigger can be before it has misfired, in milliseconds |
-| `clusterCheckinInterval` | `240000` | How long a scheduler can go without checking in, as it does every quarter of this interval once started, and each time it acquires triggers, before the triggers it holds are released and the jobs it was running that request recovery are run again, including those from before a restart, in milliseconds |
+| `clusterCheckinInterval` | `240000` | How long a scheduler can go without checking in before it's taken as stopped, in milliseconds |
 | `conTimeout` | `3000` | How long to wait for a connection to Redis, in milliseconds |
 | `soTimeout` | `3000` | How long to wait for a reply from Redis, in milliseconds |
 | `maxTotal` | `8` | The largest number of connections in the pool, or in each node's pool in a cluster |
 
-An application that creates the store itself can give it one of Jedis's
-clients before Quartz initializes it, in place of the connection
-properties: `setRedisClient()` for a single node,
-`setRedisSentinelClient()` for a master found through sentinels, or
-`setRedisClusterClient()` for a cluster. The store sends each command
-through the client, and closes it when the store shuts down.
-`setJedisPool()` and `setJedisCluster()` still work, but are
-deprecated, and go in 3.0.
+### A single server
+```properties
+org.quartz.jobStore.class = net.joelinn.quartz.jobstore.RedisJobStore
+org.quartz.jobStore.host = redis.example.com
+org.quartz.jobStore.password = secret
+org.quartz.jobStore.database = 2
+org.quartz.jobStore.ssl = true
+```
 
-## Building
-The tests run against servers in Docker, which
-[Testcontainers](https://testcontainers.com) starts, so Docker must be
-running on the machine that runs them. The store's tests run against a
-single node, through a sentinel and against a cluster of one node.
-`mvn verify` tests against Valkey 9; another image can be named, as in
-`mvn verify -Dredis.image=redis:6.0.5`.
+With `ssl` set, the store connects over TLS through the JVM's default
+`SSLSocketFactory`, so it checks the server's certificate against the
+JVM's trust store, which the system property `javax.net.ssl.trustStore`
+can name.
+
+### Sentinels
+```properties
+org.quartz.jobStore.class = net.joelinn.quartz.jobstore.RedisJobStore
+org.quartz.jobStore.redisSentinel = true
+org.quartz.jobStore.host = sentinel1.example.com:26379,sentinel2.example.com:26379,sentinel3.example.com:26379
+org.quartz.jobStore.masterGroupName = mymaster
+org.quartz.jobStore.password = secret
+```
+
+The store asks the sentinels for the master of `masterGroupName`, and
+follows it when it fails over. `password` and `database` apply to the
+master. The store reaches the sentinels themselves without a password
+or TLS.
+
+### A cluster
+```properties
+org.quartz.jobStore.class = net.joelinn.quartz.jobstore.RedisJobStore
+org.quartz.jobStore.redisCluster = true
+org.quartz.jobStore.host = node1.example.com:6379,node2.example.com:6379
+org.quartz.jobStore.password = secret
+```
+
+The store finds the rest of the cluster from the nodes listed, and
+sends each command to the node that holds its key, trying it up to five
+times while nodes move or fail. It connects to the cluster without TLS.
+
+### A client of your own
+For anything the properties don't cover, such as TLS to a cluster or
+through sentinels, sentinels with a password, or a pool configured
+differently, an application can build one of Jedis's clients and give
+it to the store. Quartz's `StdSchedulerFactory` creates the store
+itself, so an application that does this creates its scheduler with
+`DirectSchedulerFactory`:
+
+```java
+RedisClient client = RedisClient.builder()
+        .hostAndPort("redis.example.com", 6379)
+        .clientConfig(DefaultJedisClientConfig.builder().password("secret").build())
+        .build();
+RedisJobStore jobStore = new RedisJobStore().setRedisClient(client);
+jobStore.setKeyPrefix("myapp:");
+
+DirectSchedulerFactory factory = DirectSchedulerFactory.getInstance();
+factory.createScheduler("scheduler", "scheduler-1", new SimpleThreadPool(10, Thread.NORM_PRIORITY), jobStore);
+Scheduler scheduler = factory.getScheduler("scheduler");
+scheduler.start();
+```
+
+`setRedisSentinelClient()` takes a `RedisSentinelClient` in the same
+way, and `setRedisClusterClient()` a `RedisClusterClient`. The store
+sends each command through the client, and closes it when the store
+shuts down. `host`, `port`, `password`, `database`, `ssl`,
+`redisSentinel`, `masterGroupName`, `redisCluster`, `conTimeout`,
+`soTimeout` and `maxTotal` are then ignored. The other properties still
+apply, set through the store's setters, as `setKeyPrefix()` is above.
+
+A `RedisClient` or a `RedisSentinelClient` lends a connection from its
+pool for each command, and doesn't test it first unless its pool
+configuration says to. So after Redis drops the client's connections,
+as it does when it restarts, the first command sent on each one fails.
+A `RedisClusterClient` tries a failed command again. The connections
+the store builds from its properties don't have this problem.
+
+`setJedisPool()` and `setJedisCluster()`, which take Jedis's older
+types, still work, but are deprecated, and go in 3.0.
+
+## How it works
+### Keys
+The store keeps each job, trigger and calendar in a hash of its own,
+and indexes them in sets. With no `keyPrefix` and the default
+delimiter, these are its keys:
+
+| Key | Type | Holds |
+| --- | --- | --- |
+| `job:<group>:<name>`, `job_data_map:<group>:<name>` | hash | A job, and its data |
+| `jobs`, `job_groups`, `job_group:<group>` | set | Every job, every job group, and the jobs in a group |
+| `job_triggers:<group>:<name>` | set | A job's triggers |
+| `trigger:<group>:<name>`, `trigger_data_map:<group>:<name>` | hash | A trigger, and its data |
+| `triggers`, `trigger_groups`, `trigger_group:<group>` | set | Every trigger, every trigger group, and the triggers in a group |
+| `waiting_triggers`, `acquired_triggers`, `blocked_triggers`, `paused_triggers`, `paused_blocked_triggers`, `completed_triggers`, `error_triggers` | sorted set | The triggers in each state, scored by their next fire time, or a completed trigger by when it completed |
+| `paused_trigger_groups`, `paused_job_groups` | set | The paused groups |
+| `calendar:<name>` | hash | A calendar |
+| `calendars`, `calendar_triggers:<name>` | set | Every calendar, and the triggers that use one |
+| `trigger_lock:<group>:<name>` | string | The scheduler run that acquired a trigger |
+| `blocked_jobs` | set | The non-concurrent jobs that are running |
+| `job_blocked:<group>:<name>` | string | The scheduler run that's running a non-concurrent job |
+| `fired_triggers` | hash | The firings of jobs that request recovery, until they complete |
+| `last_instance_active_time` | hash | When each scheduler run last checked in |
+| `last_triggers_release_time` | string | When the store last released triggers |
+| `lock` | string | The store's lock |
+
+`keyPrefix` is prepended to each key as it is, so `myapp:` gives
+`myapp:jobs`. `keyDelimiter` takes the place of each `:` above.
+
+### The lock
+Every operation, a read as much as a write, first takes the store's
+lock. The store sets `lock` to a random value if it isn't already set,
+to expire after `lockTimeout`, and tries again every 75 to 125 ms until
+it can. Once the operation is done, it deletes the lock if the lock
+still has its value. So the operations of every scheduler sharing a
+store run one at a time, and a scheduler that stops while it holds the
+lock holds up the others for `lockTimeout` at most.
+
+### Sharing a store
+Schedulers share a store when they use the same Redis, database and
+`keyPrefix`, whatever their names. Any of them can fire any trigger,
+but each firing is fired once: a scheduler that acquires a trigger
+locks it to its own run, and fires it only if it still holds it.
+
+Each run of a scheduler checks in, from when it starts until it shuts
+down, every quarter of `clusterCheckinInterval`, and each time it
+acquires triggers. A run that hasn't checked in for
+`clusterCheckinInterval` is taken as stopped, and the next time any
+scheduler acquires triggers:
+
+* the triggers the stopped run had acquired go back to waiting, to be
+  fired, or to misfire, as their schedules say;
+* the triggers held back while it ran a non-concurrent job are released;
+* the jobs it was running that request recovery are run again.
+
+The store also releases, every ten minutes, any acquired trigger whose
+lock has expired, ten minutes after it was acquired.
+
+A scheduler that shuts down releases the triggers it has acquired but
+not fired, so that another can fire them at once. A non-concurrent
+job's other triggers stay held back until the run is taken as stopped,
+as the job may still be running.
+
+The store tells each run apart by its instance id and a random suffix,
+so schedulers sharing a store needn't have different instance ids, and
+a restarted scheduler is a new run, whose earlier run is taken as
+stopped once its check-in lapses. Setting
+`org.quartz.scheduler.instanceId = AUTO` gives each scheduler its host
+name and the time it started, which makes runs easier to tell apart in
+the log and in Redis.
+
+### Non-concurrent jobs
+A job annotated with `@DisallowConcurrentExecution` runs one firing at
+a time across all the schedulers sharing a store. While it runs, its
+other triggers are blocked, until the job completes or its run is taken
+as stopped.
+
+### Recovery
+A job that requests recovery, and was running when its scheduler
+stopped, is run again once the scheduler's run is taken as stopped. As
+in Quartz's JDBC store, it's fired by a one-shot trigger of its own in
+the `RECOVERING_JOBS` group, set for the original fire time, and
+`JobExecutionContext.isRecovering()` is true. That includes a job still
+running when its scheduler shuts down without waiting for its jobs, as
+the store can't then record that the job completed. Unlike the JDBC
+store, a scheduler restarted with the same instance id waits for its
+earlier run to be taken as stopped, rather than recovering that run's
+jobs as it starts.
 
 ## Limitations
-All GroupMatcher comparators have been implemented. 
-Aside from that, the same limitations outlined in [redis-quartz's readme](https://github.com/RedisLabs/redis-quartz#limitations) apply.
+* **Triggers.** Only `SimpleTrigger` and `CronTrigger` can be stored.
+  Storing any other, such as a `CalendarIntervalTrigger` or a
+  `DailyTimeIntervalTrigger`, fails.
+* **Calendars.** `AnnualCalendar`, `HolidayCalendar`, `MonthlyCalendar`
+  and `WeeklyCalendar` can be stored without a base calendar. Any other,
+  such as a `CronCalendar` or a `DailyCalendar`, or any calendar with a
+  base calendar, is stored, but reading it back fails, and so does
+  firing a trigger that uses it.
+* **Job data.** Each value in a job's or a trigger's `JobDataMap` is
+  stored as its `toString()`, and read back as a `String`. A `null`
+  value isn't stored. As with the `useProperties` setting of Quartz's
+  JDBC store, put only strings in it.
+* **Priority.** Triggers are acquired in the order of their fire times
+  alone. A trigger's priority is kept, but doesn't decide which of two
+  triggers due at the same time fires first.
+* **Names.** The names and groups of jobs and triggers, and the names
+  of calendars, can't contain `keyDelimiter`, as the store splits keys
+  on it to read them.
+* **Scheduler names.** A scheduler's name isn't part of the store's
+  keys, so schedulers with different names that use the same Redis,
+  database and `keyPrefix` share one store. Give each its own
+  `keyPrefix` or database.
+* **Atomicity.** An operation is several Redis commands, and only
+  setting a trigger's state on a single node or through sentinels is a
+  transaction. If Redis is lost partway through an operation, Quartz
+  gets a `JobPersistenceException`, and the operation may be left
+  partly done.
+* **The lock.** An operation that takes longer than `lockTimeout` can
+  overlap the next. As Redis replicates asynchronously, a master that
+  fails over can lose the lock, so that two operations overlap.
+* **Recovery of jobs stored before 2.1.** 1.2.0 and 2.0 didn't store
+  `requestsRecovery()`, so a job they stored reads back with it `false`
+  until it's stored again. They don't record the jobs they run, so a
+  job one of them was running isn't run again.
 
-A job that requests recovery is run again if its scheduler stops
-before the job completes, once the scheduler's check-in lapses. As in
-Quartz's JDBC store, it's fired by a trigger of its own in the
-`RECOVERING_JOBS` group, and `JobExecutionContext.isRecovering()` is
-true. That includes a job still running when its scheduler shuts down
-without waiting for its jobs, as the store can't then record that the
-job completed. 1.2.0 and 2.0 didn't store `requestsRecovery()`, so a
-job they stored reads back with it `false` until it's stored again, and
-they don't record the jobs they run, so a job one of them was running
-isn't run again.
+## Upgrading from 1.2.0
+2.0 and later are published as `net.logicsquad:quartz-redis-jobstore`,
+in place of `net.joelinn:quartz-redis-jobstore`. They keep the package,
+so `org.quartz.jobStore.class` stays as it is, but don't keep both jars
+on the classpath. They store jobs, triggers and calendars in the same
+keys and fields as 1.2.0, so they read what 1.2.0 stored, and 1.2.0
+reads what they store.
+
+They need Java 21 and Quartz 2.5.2. With nothing set, a single node or
+a sentinel's master waits 3,000 ms to connect or for a reply, where
+1.2.0 waited 2,000 ms. The [CHANGELOG](CHANGELOG.md) lists every change
+in each release.
+
+## Building
+```
+mvn verify
+```
+
+The tests run against servers in Docker, which
+[Testcontainers](https://testcontainers.com) starts, so Docker must be
+running. The tests run against a single node, through a sentinel, and
+against a cluster of one node. `mvn verify` tests against
+Valkey 9; another image can be named, as in
+`mvn verify -Dredis.image=redis:6.0.5`. `mvn verify -Dcoverage` writes
+a report of the tests' coverage to `target/site/jacoco`.
+
+## About this fork
+This is the [Logic Squad](https://logicsquad.net) fork of
+quartz-redis-jobstore. Joe Linn created the project, and developed and
+maintained it at
+[jlinn/quartz-redis-jobstore](https://github.com/jlinn/quartz-redis-jobstore)
+up to its 1.2.0 release in 2021. It was inspired by
+[redis-quartz](https://github.com/RedisLabs/redis-quartz). The original
+project no longer appears to be under active development, so we're
+carrying it on here, with our thanks to Joe for his work.
+
+Lucee maintains another fork, published as
+`org.lucee:quartz-redis-jobstore`. The two are separate projects,
+though their version numbers overlap. All three artifacts share a
+package, so a project should use only one of them.
+
+quartz-redis-jobstore is licensed under the
+[Apache License, Version 2.0](LICENSE).
