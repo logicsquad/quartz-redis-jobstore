@@ -27,6 +27,7 @@ import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
 import static org.junit.jupiter.api.Assertions.*;
@@ -497,5 +498,19 @@ public class StoreJobTest extends BaseTest{
 
         assertEquals(job.getJobClass(), retrievedJob.getJobClass());
         assertEquals(job.getDescription(), retrievedJob.getDescription());
+    }
+
+    @Test
+    public void retrieveJobWhoseClassIsMissing() throws Exception {
+        JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+        final String jobHashKey = schema.jobHashKey(job.getKey());
+        assertThat(jedis.hgetAll(jobHashKey), hasKey("jobClass"));
+        jedis.hset(jobHashKey, "jobClass", "net.joelinn.quartz.NoSuchJob");
+
+        // Jackson, not Class.forName(), loads a job's class, and a failure ends as a JobPersistenceException
+        JobPersistenceException e = assertThrows(JobPersistenceException.class,
+                () -> jobStore.retrieveJob(job.getKey()));
+        assertThat(e.getCause().getMessage(), containsString("net.joelinn.quartz.NoSuchJob"));
     }
 }

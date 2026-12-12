@@ -40,6 +40,7 @@ import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
@@ -74,6 +75,17 @@ public class StoreTriggerTest extends BaseTest{
         String triggerDataMapHashKey = schema.triggerDataMapHashKey(trigger.getKey());
         MatcherAssert.assertThat(jedis.exists(triggerDataMapHashKey), equalTo(true));
         MatcherAssert.assertThat(jedis.hget(triggerDataMapHashKey, "foo"), equalTo("bar"));
+    }
+
+    @Test
+    public void retrieveTriggerWhoseClassIsMissing() throws Exception {
+        CronTriggerImpl trigger = getCronTrigger();
+        jobStore.storeTrigger(trigger, false);
+        jedis.hset(schema.triggerHashKey(trigger.getKey()), "trigger_class", "net.joelinn.quartz.NoSuchTrigger");
+
+        JobPersistenceException e = assertThrows(JobPersistenceException.class,
+                () -> jobStore.retrieveTrigger(trigger.getKey()));
+        assertThat(e.getCause().getMessage(), containsString("net.joelinn.quartz.NoSuchTrigger"));
     }
 
     @Test
