@@ -85,28 +85,8 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
             jedis.srem(redisSchema.jobGroupsSet(), jobGroupSetKey);
         }
 
-        // each trigger leaves its calendar's set of triggers, while its hash still names the calendar
-        for (String triggerHashKey : jobTriggerSetResponse.get()) {
-            leaveCalendar(triggerHashKey, jedis);
-        }
-
         // remove all triggers associated with this job
-        pipe = jedis.pipelined();
-        for (String triggerHashKey : jobTriggerSetResponse.get()) {
-            // get this trigger's TriggerKey
-            final TriggerKey triggerKey = redisSchema.triggerKey(triggerHashKey);
-            final String triggerGroupSetKey = redisSchema.triggerGroupSetKey(triggerKey);
-            unsetTriggerState(triggerHashKey, jedis);
-            // remove the trigger from the set of all triggers
-            pipe.srem(redisSchema.triggersSet(), triggerHashKey);
-            // remove the trigger's group from the set of all trigger groups
-            pipe.srem(redisSchema.triggerGroupsSet(), triggerGroupSetKey);
-            // remove this trigger from its group
-            pipe.srem(triggerGroupSetKey, triggerHashKey);
-            // delete the trigger
-            pipe.del(triggerHashKey);
-        }
-        pipe.sync();
+        removeTriggersOfJob(jobKey, jobTriggerSetResponse.get(), jedis);
 
         return delJobHashKeyResponse.get() == 1;
     }
@@ -224,7 +204,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         if(exists){
             // The trigger replaced goes entirely, as in Quartz's own stores: its fields, its place in its job's and its
             // calendar's sets of triggers, its state and its job data. Its job stays, though it may not be durable.
-            removeReplacedTrigger(trigger.getKey(), jedis);
+            removeTriggerLeavingJob(trigger.getKey(), jedis);
         }
 
         Map<String, String> triggerMap = mapper.convertValue(trigger, new TypeReference<HashMap<String, String>>() {});

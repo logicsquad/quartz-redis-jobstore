@@ -115,21 +115,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
         }
 
         // remove all triggers associated with this job
-        for (String triggerHashKey : jobTriggerSetResponse) {
-            // get this trigger's TriggerKey
-            final TriggerKey triggerKey = redisSchema.triggerKey(triggerHashKey);
-            final String triggerGroupSetKey = redisSchema.triggerGroupSetKey(triggerKey);
-            leaveCalendar(triggerHashKey, jedis);
-            unsetTriggerState(triggerHashKey, jedis);
-            // remove the trigger from the set of all triggers
-            jedis.srem(redisSchema.triggersSet(), triggerHashKey);
-            // remove the trigger's group from the set of all trigger groups
-            jedis.srem(redisSchema.triggerGroupsSet(), triggerGroupSetKey);
-            // remove this trigger from its group
-            jedis.srem(triggerGroupSetKey, triggerHashKey);
-            // delete the trigger
-            jedis.del(triggerHashKey);
-        }
+        removeTriggersOfJob(jobKey, jobTriggerSetResponse, jedis);
         return delJobHashKeyResponse == 1;
     }
 
@@ -158,7 +144,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
         if (exists) {
             // The trigger replaced goes entirely, as in Quartz's own stores: its fields, its place in its job's and its
             // calendar's sets of triggers, its state and its job data. Its job stays, though it may not be durable.
-            removeReplacedTrigger(trigger.getKey(), jedis);
+            removeTriggerLeavingJob(trigger.getKey(), jedis);
         }
 
         Map<String, String> triggerMap = mapper.convertValue(trigger, new TypeReference<HashMap<String, String>>() {

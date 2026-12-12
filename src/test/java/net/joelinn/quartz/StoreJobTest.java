@@ -126,6 +126,53 @@ public class StoreJobTest extends BaseTest{
     }
 
     @Test
+    public void aRemovedJobsTriggersLeaveNoData() throws Exception {
+        JobDetail job = getJobDetail("job1", "jobGroup1");
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "triggerGroup1", job.getKey());
+        assertFalse(trigger.getJobDataMap().isEmpty());
+        storeJobAndTriggers(job, trigger);
+        assertTrue(jedis.exists(schema.triggerDataMapHashKey(trigger.getKey())));
+
+        assertTrue(jobStore.removeJob(job.getKey()));
+
+        assertFalse(jedis.exists(schema.triggerDataMapHashKey(trigger.getKey())));
+    }
+
+    @Test
+    public void aRemovedJobLeavesATriggerGroupItShares() throws Exception {
+        JobDetail job = getJobDetail("job1", "jobGroup1");
+        JobDetail otherJob = getJobDetail("job2", "jobGroup1");
+        storeJobAndTriggers(job, getCronTrigger("trigger1", "sharedGroup", job.getKey()),
+                getCronTrigger("trigger2", "ownGroup", job.getKey()));
+        CronTriggerImpl otherTrigger = getCronTrigger("trigger3", "sharedGroup", otherJob.getKey());
+        storeJobAndTriggers(otherJob, otherTrigger);
+
+        assertTrue(jobStore.removeJob(job.getKey()));
+
+        assertThat(jobStore.getTriggerGroupNames(), containsInAnyOrder("sharedGroup"));
+        assertThat(jobStore.getTriggerKeys(GroupMatcher.triggerGroupEquals("sharedGroup")),
+                containsInAnyOrder(otherTrigger.getKey()));
+    }
+
+    /**
+     * Before 2.1, a trigger stored over another for a different job stayed in the old job's set of triggers (#32).
+     */
+    @Test
+    public void aRemovedJobLeavesATriggerMovedToAnotherJob() throws Exception {
+        JobDetail job = getJobDetail("job1", "jobGroup1");
+        JobDetail otherJob = getJobDetail("job2", "jobGroup1");
+        jobStore.storeJob(job, false);
+        CronTriggerImpl moved = getCronTrigger("trigger1", "triggerGroup1", otherJob.getKey());
+        storeJobAndTriggers(otherJob, moved);
+        jedis.sadd(schema.jobTriggersSetKey(job.getKey()), schema.triggerHashKey(moved.getKey()));
+
+        assertTrue(jobStore.removeJob(job.getKey()));
+
+        assertThat(jobStore.retrieveTrigger(moved.getKey()), not(nullValue()));
+        assertThat(jobStore.getTriggersForJob(otherJob.getKey()), hasSize(1));
+    }
+
+    @Test
     public void removeJobs() throws Exception {
         // create and store some jobs with triggers
         Map<JobDetail, Set<? extends Trigger>> jobsAndTriggers = getJobsAndTriggers(2, 2, 2, 2);

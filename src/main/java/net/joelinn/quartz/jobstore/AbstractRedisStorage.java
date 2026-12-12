@@ -63,6 +63,11 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * Name of trigger hash property which stores the name of the trigger's calendar, for a trigger that has one
      */
     protected static final String TRIGGER_CALENDAR_NAME = "calendarName";
+    /**
+     * Names of trigger hash properties which store the name and group of the trigger's job
+     */
+    protected static final String TRIGGER_JOB_NAME = "jobName";
+    protected static final String TRIGGER_JOB_GROUP = "jobGroup";
 
     protected final RedisJobStoreSchema redisSchema;
 
@@ -288,17 +293,36 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     protected abstract boolean removeTrigger(TriggerKey triggerKey, boolean removeNonDurableJob, T jedis) throws JobPersistenceException, ClassNotFoundException;
 
     /**
-     * Remove a trigger that another is about to replace, leaving its job, durable or not.
+     * Remove a trigger, leaving its job, durable or not: one about to be replaced, or one of a job being removed.
      * @param triggerKey the key of the trigger to be removed
      * @param jedis a thread-safe Redis connection
      * @throws JobPersistenceException if the trigger couldn't be removed
      */
-    protected void removeReplacedTrigger(TriggerKey triggerKey, T jedis) throws JobPersistenceException {
+    protected void removeTriggerLeavingJob(TriggerKey triggerKey, T jedis) throws JobPersistenceException {
         try {
             removeTrigger(triggerKey, false, jedis);
         } catch (ClassNotFoundException e) {
             // only a job removed with its last trigger is loaded, and this leaves the job
-            throw new JobPersistenceException("Could not remove the trigger replaced.", e);
+            throw new JobPersistenceException(String.format("Could not remove trigger %s.", triggerKey), e);
+        }
+    }
+
+    /**
+     * Remove the triggers of a job being removed, each as {@link #removeTrigger(TriggerKey, JedisCommands)} removes
+     * a trigger. Before 2.1, a trigger stored over another for a different job stayed in the old job's set of triggers
+     * (#32), so one that now names another job is that job's, and stays.
+     * @param jobKey the key of the job being removed
+     * @param triggerHashKeys the hash keys in the job's set of triggers
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger couldn't be removed
+     */
+    protected void removeTriggersOfJob(JobKey jobKey, Set<String> triggerHashKeys, T jedis)
+            throws JobPersistenceException {
+        for (String triggerHashKey : triggerHashKeys) {
+            final List<String> triggersJob = jedis.hmget(triggerHashKey, TRIGGER_JOB_NAME, TRIGGER_JOB_GROUP);
+            if (jobKey.getName().equals(triggersJob.get(0)) && jobKey.getGroup().equals(triggersJob.get(1))) {
+                removeTriggerLeavingJob(redisSchema.triggerKey(triggerHashKey), jedis);
+            }
         }
     }
 
