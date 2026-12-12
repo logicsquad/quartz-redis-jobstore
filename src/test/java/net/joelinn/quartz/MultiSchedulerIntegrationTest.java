@@ -251,8 +251,10 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
 
     @Test
     public void aTriggerAcquiredByASchedulerThatShutsDownIsFiredByAnother() throws Exception {
-        // the first scheduler would otherwise take the trigger
-        scheduler.standby();
+        // The first scheduler would otherwise take the trigger, and could in standby: its thread, once past its check
+        // for standby, acquires all the same, and may be waiting for the store's lock until the trigger is stored.
+        // Shut down, and its thread waited for, it can't.
+        scheduler.shutdown(true);
         Properties props = schedulerConfig();
         props.setProperty(StdSchedulerFactory.PROP_SCHED_INSTANCE_NAME, "stalling");
         props.setProperty(StdSchedulerFactory.PROP_SCHED_INSTANCE_ID, "stalling");
