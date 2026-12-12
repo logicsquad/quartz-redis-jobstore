@@ -41,6 +41,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
@@ -402,6 +403,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(pausedTriggerGroups, hasSize(2));
         assertThat(pausedTriggerGroups, containsInAnyOrder("group1", "group2"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("group1", "group2"));
 
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger1.getKey()));
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger2.getKey()));
@@ -420,6 +422,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(pausedGroups, hasSize(2));
         assertThat(pausedGroups, containsInAnyOrder("group1", "foogroup1"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("group1", "foogroup1"));
 
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger1.getKey()));
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger2.getKey()));
@@ -475,6 +478,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(resumedGroups, hasSize(1));
         assertThat(resumedGroups, containsInAnyOrder("group1"));
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
 
         // ensure that the triggers were resumed
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(new TriggerKey("trigger1", "group1")));
@@ -494,6 +498,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(pausedGroups, hasSize(1));
         assertThat(pausedGroups, containsInAnyOrder("group1"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("group1"));
 
         // ensure that the triggers were actually paused
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger1.getKey()));
@@ -504,6 +509,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(resumedGroups, hasSize(1));
         assertThat(resumedGroups, containsInAnyOrder("group1"));
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
 
         // ensure that the triggers were actually resumed
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger1.getKey()));
@@ -523,6 +529,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(pausedGroups, hasSize(1));
         assertThat(pausedGroups, containsInAnyOrder("mygroup1"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("mygroup1"));
 
         // ensure that the triggers were actually paused
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger1.getKey()));
@@ -532,9 +539,41 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(resumedGroups, hasSize(1));
         assertThat(resumedGroups, containsInAnyOrder("mygroup1"));
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
 
         // ensure that the triggers were actually resumed
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger1.getKey()));
+    }
+
+    /**
+     * A trigger stored in a group that was paused and then resumed isn't paused.
+     */
+    @Test
+    public void aTriggerStoredInAResumedGroupIsntPaused() throws Exception {
+        JobDetail job = getJobDetail();
+        storeJobAndTriggers(job, getCronTrigger("trigger1", "group1", job.getKey()));
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("group1"));
+        jobStore.resumeTriggers(GroupMatcher.triggerGroupEquals("group1"));
+
+        CronTriggerImpl trigger2 = getCronTrigger("trigger2", "group1", job.getKey());
+        jobStore.storeTrigger(trigger2, false);
+
+        assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger2.getKey()));
+    }
+
+    /**
+     * A group paused by a matcher other than equals is paused, so a trigger stored in it later is paused too.
+     */
+    @Test
+    public void aTriggerStoredInAGroupPausedByAMatcherIsPaused() throws Exception {
+        JobDetail job = getJobDetail();
+        storeJobAndTriggers(job, getCronTrigger("trigger1", "group1", job.getKey()));
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupStartsWith("group"));
+
+        CronTriggerImpl trigger2 = getCronTrigger("trigger2", "group1", job.getKey());
+        jobStore.storeTrigger(trigger2, false);
+
+        assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger2.getKey()));
     }
 
     @Test
@@ -583,6 +622,7 @@ public class StoreTriggerTest extends BaseTest{
 
         // resume all triggers
         jobStore.resumeAll();
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
 
         // ensure that all triggers are again in the NORMAL state
         for (Map.Entry<JobDetail, Set<? extends Trigger>> jobDetailSetEntry : jobsAndTriggers.entrySet()) {

@@ -604,7 +604,7 @@ public class RedisStorage extends AbstractRedisStorage<JedisCommands> {
                 }
             }
             for (final Map.Entry<String, Response<Set<String>>> entry : triggerGroups.entrySet()) {
-                if(jedis.sadd(redisSchema.pausedJobGroupsSet(), entry.getKey()) > 0){
+                if(jedis.sadd(redisSchema.pausedTriggerGroupsSet(), entry.getKey()) > 0){
                     // This trigger group was not paused. Pause it now.
                     pausedTriggerGroups.add(redisSchema.triggerGroup(entry.getKey()));
                     for (final String triggerHashKey : entry.getValue().get()) {
@@ -714,7 +714,7 @@ public class RedisStorage extends AbstractRedisStorage<JedisCommands> {
             final String triggerGroupSetKey = redisSchema.triggerGroupSetKey(new TriggerKey("", matcher.getCompareToValue()));
             final Response<Set<String>> triggerHashKeysResponse;
             try (Batch pipe = batch(jedis)) {
-                pipe.srem(redisSchema.pausedJobGroupsSet(), triggerGroupSetKey);
+                pipe.srem(redisSchema.pausedTriggerGroupsSet(), triggerGroupSetKey);
                 triggerHashKeysResponse = pipe.smembers(triggerGroupSetKey);
             }
             for (String triggerHashKey : triggerHashKeysResponse.get()) {
