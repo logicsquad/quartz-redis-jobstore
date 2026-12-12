@@ -382,7 +382,7 @@ public class RedisJobStore implements JobStore {
      *
      * @param newJob          The <code>JobDetail</code> to be stored.
      * @param replaceExisting If <code>true</code>, any <code>Job</code> existing in the
-     *                        <code>JobStore</code> with the same name & group should be
+     *                        <code>JobStore</code> with the same name &amp; group should be
      *                        over-written.
      * @throws org.quartz.ObjectAlreadyExistsException if a <code>Job</code> with the same name/group already
      *                                                 exists, and replaceExisting is set to false.
@@ -426,7 +426,6 @@ public class RedisJobStore implements JobStore {
      * Remove (delete) the <code>{@link org.quartz.Job}</code> with the given
      * key, and any <code>{@link org.quartz.Trigger}</code> s that reference
      * it.
-     * <p/>
      * <p>
      * If removal of the <code>Job</code> results in an empty group, the
      * group should be removed from the <code>JobStore</code>'s list of
@@ -434,7 +433,7 @@ public class RedisJobStore implements JobStore {
      * </p>
      *
      * @param jobKey the key of the job to be removed
-     * @return <code>true</code> if a <code>Job</code> with the given name &
+     * @return <code>true</code> if a <code>Job</code> with the given name &amp;
      * group was found and removed from the store.
      */
     @Override
@@ -516,7 +515,7 @@ public class RedisJobStore implements JobStore {
      *
      * @param newTrigger      The <code>Trigger</code> to be stored.
      * @param replaceExisting If <code>true</code>, any <code>Trigger</code> existing in
-     *                        the <code>JobStore</code> with the same name & group should
+     *                        the <code>JobStore</code> with the same name &amp; group should
      *                        be over-written.
      * @throws org.quartz.ObjectAlreadyExistsException if a <code>Trigger</code> with the same name/group already
      *                                                 exists, and replaceExisting is set to false.
@@ -536,13 +535,11 @@ public class RedisJobStore implements JobStore {
     /**
      * Remove (delete) the <code>{@link org.quartz.Trigger}</code> with the
      * given key.
-     * <p/>
      * <p>
      * If removal of the <code>Trigger</code> results in an empty group, the
      * group should be removed from the <code>JobStore</code>'s list of
      * known group names.
      * </p>
-     * <p/>
      * <p>
      * If removal of the <code>Trigger</code> results in an 'orphaned' <code>Job</code>
      * that is not 'durable', then the <code>Job</code> should be deleted
@@ -551,7 +548,7 @@ public class RedisJobStore implements JobStore {
      *
      * @param triggerKey the key of the trigger to be removed
      * @return <code>true</code> if a <code>Trigger</code> with the given
-     * name & group was found and removed from the store.
+     * name &amp; group was found and removed from the store.
      */
     @Override
     public boolean removeTrigger(final TriggerKey triggerKey) throws JobPersistenceException {
@@ -593,7 +590,7 @@ public class RedisJobStore implements JobStore {
      * @param triggerKey the key of the trigger to be replaced
      * @param newTrigger The new <code>Trigger</code> to be stored.
      * @return <code>true</code> if a <code>Trigger</code> with the given
-     * name & group was found and removed from the store.
+     * name &amp; group was found and removed from the store.
      */
     @Override
     public boolean replaceTrigger(final TriggerKey triggerKey, final OperableTrigger newTrigger) throws JobPersistenceException {
@@ -689,7 +686,7 @@ public class RedisJobStore implements JobStore {
      * @param name The name of the calendar
      * @param calendar        The <code>Calendar</code> to be stored.
      * @param replaceExisting If <code>true</code>, any <code>Calendar</code> existing
-     *                        in the <code>JobStore</code> with the same name & group
+     *                        in the <code>JobStore</code> with the same name &amp; group
      *                        should be over-written.
      * @param updateTriggers  If <code>true</code>, any <code>Trigger</code>s existing
      *                        in the <code>JobStore</code> that reference an existing
@@ -712,7 +709,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Remove (delete) the <code>{@link org.quartz.Calendar}</code> with the
      * given name.
-     * <p/>
      * <p>
      * If removal of the <code>Calendar</code> would result in
      * <code>Trigger</code>s pointing to non-existent calendars, then a
@@ -795,7 +791,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Get the keys of all of the <code>{@link org.quartz.Job}</code> s that
      * have the given group name.
-     * <p/>
      * <p>
      * If there are no jobs in the given group name, the result should be
      * an empty collection (not <code>null</code>).
@@ -816,7 +811,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Get the names of all of the <code>{@link org.quartz.Trigger}</code> s
      * that have the given group name.
-     * <p/>
      * <p>
      * If there are no triggers in the given group name, the result should be a
      * zero-length array (not <code>null</code>).
@@ -837,7 +831,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Get the names of all of the <code>{@link org.quartz.Job}</code>
      * groups.
-     * <p/>
      * <p>
      * If there are no known group names, the result should be a zero-length
      * array (not <code>null</code>).
@@ -856,7 +849,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Get the names of all of the <code>{@link org.quartz.Trigger}</code>
      * groups.
-     * <p/>
      * <p>
      * If there are no known group names, the result should be a zero-length
      * array (not <code>null</code>).
@@ -875,7 +867,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Get the names of all of the <code>{@link org.quartz.Calendar}</code> s
      * in the <code>JobStore</code>.
-     * <p/>
      * <p>
      * If there are no Calendars in the given group name, the result should be
      * a zero-length array (not <code>null</code>).
@@ -893,7 +884,6 @@ public class RedisJobStore implements JobStore {
 
     /**
      * Get all of the Triggers that are associated to the given Job.
-     * <p/>
      * <p>
      * If there are no matches, a zero-length array should be returned.
      * </p>
@@ -976,8 +966,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Pause all of the <code>{@link org.quartz.Trigger}s</code> in the
      * given group.
-     * <p/>
-     * <p/>
      * <p>
      * The JobStore should "remember" that the group is paused, and impose the
      * pause on any new triggers that are added to the group while the group is
@@ -1017,7 +1005,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Pause all of the <code>{@link org.quartz.Job}s</code> in the given
      * group - by pausing all of their <code>Trigger</code>s.
-     * <p/>
      * <p>
      * The JobStore should "remember" that the group is paused, and impose the
      * pause on any new jobs that are added to the group while the group is
@@ -1040,7 +1027,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Resume (un-pause) the <code>{@link org.quartz.Trigger}</code> with the
      * given key.
-     * <p/>
      * <p>
      * If the <code>Trigger</code> missed one or more fire-times, then the
      * <code>Trigger</code>'s misfire instruction will be applied.
@@ -1063,7 +1049,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Resume (un-pause) all of the <code>{@link org.quartz.Trigger}s</code>
      * in the given group.
-     * <p/>
      * <p>
      * If any <code>Trigger</code> missed one or more fire-times, then the
      * <code>Trigger</code>'s misfire instruction will be applied.
@@ -1095,7 +1080,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Resume (un-pause) the <code>{@link org.quartz.Job}</code> with the
      * given key.
-     * <p/>
      * <p>
      * If any of the <code>Job</code>'s<code>Trigger</code> s missed one
      * or more fire-times, then the <code>Trigger</code>'s misfire
@@ -1119,7 +1103,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Resume (un-pause) all of the <code>{@link org.quartz.Job}s</code> in
      * the given group.
-     * <p/>
      * <p>
      * If any of the <code>Job</code> s had <code>Trigger</code> s that
      * missed one or more fire-times, then the <code>Trigger</code>'s
@@ -1142,7 +1125,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Pause all triggers - equivalent of calling <code>pauseTriggerGroup(group)</code>
      * on every group.
-     * <p/>
      * <p>
      * When <code>resumeAll()</code> is called (to un-pause), trigger misfire
      * instructions WILL be applied.
@@ -1165,7 +1147,6 @@ public class RedisJobStore implements JobStore {
     /**
      * Resume (un-pause) all triggers - equivalent of calling <code>resumeTriggerGroup(group)</code>
      * on every group.
-     * <p/>
      * <p>
      * If any <code>Trigger</code> missed one or more fire-times, then the
      * <code>Trigger</code>'s misfire instruction will be applied.
