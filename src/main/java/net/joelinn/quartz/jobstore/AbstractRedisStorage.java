@@ -940,13 +940,12 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
 
     /**
      * Resume (un-pause) all triggers - equivalent of calling <code>resumeTriggerGroup(group)</code> on every group.
+     * No trigger group is paused afterwards, even one paused while it had no triggers.
      * @param jedis a thread-safe Redis connection
      * @throws JobPersistenceException if a trigger couldn't be read or stored
      */
     public void resumeAll(T jedis) throws JobPersistenceException {
-        for (String triggerGroupSet : jedis.smembers(redisSchema.triggerGroupsSet())) {
-            resumeTriggers(GroupMatcher.triggerGroupEquals(redisSchema.triggerGroup(triggerGroupSet)), jedis);
-        }
+        resumeTriggers(GroupMatcher.anyTriggerGroup(), jedis);
     }
 
     /**

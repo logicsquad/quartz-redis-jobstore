@@ -576,6 +576,39 @@ public class StoreTriggerTest extends BaseTest{
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger2.getKey()));
     }
 
+    /**
+     * A group paused while it has no triggers is resumed by a matcher other than equals that matches it.
+     */
+    @Test
+    public void aGroupPausedWhileEmptyIsResumedByAMatcher() throws Exception {
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("emptyGroup"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("emptyGroup"));
+
+        jobStore.resumeTriggers(GroupMatcher.triggerGroupStartsWith("empty"));
+
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "emptyGroup", job.getKey());
+        storeJobAndTriggers(job, trigger);
+        assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    /**
+     * resumeAll() leaves no group paused, even one paused while it had no triggers.
+     */
+    @Test
+    public void resumeAllResumesAGroupPausedWhileEmpty() throws Exception {
+        JobDetail job = getJobDetail();
+        storeJobAndTriggers(job, getCronTrigger("trigger1", "group1", job.getKey()));
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("group1"));
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("emptyGroup"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("group1", "emptyGroup"));
+
+        jobStore.resumeAll();
+
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
+    }
+
     @Test
     public void getPausedTriggerGroups() throws Exception {
         // store triggers

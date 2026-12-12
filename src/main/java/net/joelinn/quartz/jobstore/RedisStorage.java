@@ -702,7 +702,8 @@ public class RedisStorage extends AbstractRedisStorage<JedisCommands> {
     }
 
     /**
-     * Resume (un-pause) all of the <code>{@link org.quartz.Trigger}s</code> in the given group.
+     * Resume (un-pause) all of the <code>{@link org.quartz.Trigger}s</code> in the given group. A paused group that
+     * the matcher matches is no longer paused, even one paused while it had no triggers.
      * @param matcher matcher for the trigger groups to be resumed
      * @param jedis a thread-safe Redis connection
      * @return the names of trigger groups which were resumed
@@ -724,7 +725,10 @@ public class RedisStorage extends AbstractRedisStorage<JedisCommands> {
             }
         }
         else {
-            for (final String triggerGroupSetKey : jedis.smembers(redisSchema.triggerGroupsSet())) {
+            // A group paused while it had no triggers isn't among the trigger groups, but is resumed too
+            final Set<String> triggerGroupSetKeys = new HashSet<>(jedis.smembers(redisSchema.triggerGroupsSet()));
+            triggerGroupSetKeys.addAll(jedis.smembers(redisSchema.pausedTriggerGroupsSet()));
+            for (final String triggerGroupSetKey : triggerGroupSetKeys) {
                 if(matcher.getCompareWithOperator().evaluate(redisSchema.triggerGroup(triggerGroupSetKey), matcher.getCompareToValue())){
                     resumedTriggerGroups.addAll(resumeTriggers(GroupMatcher.triggerGroupEquals(redisSchema.triggerGroup(triggerGroupSetKey)), jedis));
                 }
