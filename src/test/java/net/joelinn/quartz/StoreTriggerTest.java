@@ -427,6 +427,32 @@ public class StoreTriggerTest extends BaseTest{
     }
 
     @Test
+    public void resumeTriggersEqualsClearsThePausedTriggerGroup() throws Exception {
+        JobDetail job = getJobDetail();
+        jobStore.storeTrigger(getCronTrigger("trigger1", "group1", job.getKey()), false);
+
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("group1"));
+        assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(new TriggerKey("trigger1", "group1")));
+
+        jobStore.resumeTriggers(GroupMatcher.triggerGroupEquals("group1"));
+
+        assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(new TriggerKey("trigger1", "group1")));
+        assertThat(jobStore.getPausedTriggerGroups(), not(contains("group1")));
+    }
+
+    @Test
+    public void pauseTriggersStartsWithMarksTheTriggerGroupsPaused() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger1 = getCronTrigger("trigger1", "group1", job.getKey());
+        CronTriggerImpl trigger2 = getCronTrigger("trigger1", "group2", job.getKey());
+        storeJobAndTriggers(job, trigger1, trigger2);
+
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupStartsWith("group"));
+
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("group1", "group2"));
+    }
+
+    @Test
     public void resumeTrigger() throws Exception {
         // create and store a job and trigger
         JobDetail job = getJobDetail();
