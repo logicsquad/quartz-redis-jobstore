@@ -33,6 +33,7 @@ import org.quartz.Trigger;
 import org.quartz.Trigger.CompletedExecutionInstruction;
 import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
+import org.quartz.impl.calendar.AnnualCalendar;
 import org.quartz.impl.calendar.BaseCalendar;
 import org.quartz.impl.calendar.CronCalendar;
 import org.quartz.impl.calendar.DailyCalendar;
@@ -46,7 +47,10 @@ import org.quartz.spi.TriggerFiredResult;
 
 import java.text.ParseException;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.Date;
+import java.util.GregorianCalendar;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,11 +82,17 @@ public class StoreCalendarTest extends BaseTest{
 
     private static final TimeZone ADELAIDE = TimeZone.getTimeZone("Australia/Adelaide");
 
+    private static final TimeZone KIRITIMATI = TimeZone.getTimeZone("Pacific/Kiritimati");
+
+    private static final TimeZone LOS_ANGELES = TimeZone.getTimeZone("America/Los_Angeles");
+
+    private static final TimeZone TOKYO = TimeZone.getTimeZone("Asia/Tokyo");
+
     /** The start of the times at which {@link #assertBehavesTheSame(Calendar, Calendar)} compares calendars */
     private static final long FROM = Instant.parse("2027-01-01T00:00:00Z").toEpochMilli();
 
     /** The end of the times at which {@link #assertBehavesTheSame(Calendar, Calendar)} compares calendars */
-    private static final long TO = Instant.parse("2028-02-01T00:00:00Z").toEpochMilli();
+    private static final long TO = Instant.parse("2028-03-02T00:00:00Z").toEpochMilli();
 
     /** What 2.0 stored for a cron calendar: the expression as an object, which 2.0 couldn't read back */
     private static final String CRON_CALENDAR_STORED_BY_2_0 = """
@@ -444,9 +454,8 @@ public class StoreCalendarTest extends BaseTest{
     }
 
     /**
-     * Gives a calendar of each kind Quartz has, but {@link org.quartz.impl.calendar.AnnualCalendar}, and some on base
-     * calendars. An annual calendar is left out until its excluded days are read back as they're stored in a time zone
-     * ahead of UTC (#49).
+     * Gives a calendar of each kind Quartz has, annual calendars in time zones ahead of UTC and behind it, and some on
+     * base calendars.
      */
     static Stream<Named<Calendar>> calendars() throws ParseException {
         final BaseCalendar base = new BaseCalendar(ADELAIDE);
@@ -475,8 +484,26 @@ public class StoreCalendarTest extends BaseTest{
         final CronCalendar cronOnDailyOnMonthly = new CronCalendar(dailyOnMonthly, "* * 15-16 ? * WED", ADELAIDE);
         cronOnDailyOnMonthly.setDescription("Three deep");
 
+        final AnnualCalendar annualOnWeekdays = new AnnualCalendar(weekdays(), ADELAIDE);
+        excludeHolidays(annualOnWeekdays, ADELAIDE, LocalTime.MIDNIGHT);
+        annualOnWeekdays.setDescription("Working days in Adelaide");
+
+        final HolidayCalendar holidaysOnAnnual = new HolidayCalendar(annual(ADELAIDE, ADELAIDE, LocalTime.MIDNIGHT),
+                ADELAIDE);
+        holidaysOnAnnual.addExcludedDate(Date.from(Instant.parse("2027-03-08T00:00:00Z")));
+        holidaysOnAnnual.setDescription("More holidays in Adelaide");
+
         return Stream.of(
                 Named.of("BaseCalendar", base),
+                Named.of("AnnualCalendar ahead of UTC", annual(ADELAIDE, ADELAIDE, LocalTime.MIDNIGHT)),
+                Named.of("AnnualCalendar 14 hours ahead of UTC", annual(KIRITIMATI, KIRITIMATI, LocalTime.MIDNIGHT)),
+                Named.of("AnnualCalendar behind UTC", annual(LOS_ANGELES, LOS_ANGELES, LocalTime.of(23, 30))),
+                Named.of("AnnualCalendar with no time zone",
+                        annual(null, TimeZone.getDefault(), LocalTime.MIDNIGHT)),
+                Named.of("AnnualCalendar with days given in another time zone",
+                        annual(LOS_ANGELES, TOKYO, LocalTime.MIDNIGHT)),
+                Named.of("AnnualCalendar on a WeeklyCalendar", annualOnWeekdays),
+                Named.of("HolidayCalendar on an AnnualCalendar", holidaysOnAnnual),
                 Named.of("HolidayCalendar", holidays),
                 Named.of("MonthlyCalendar", notTheFifteenth()),
                 Named.of("WeeklyCalendar", weekdays()),
@@ -484,6 +511,27 @@ public class StoreCalendarTest extends BaseTest{
                 Named.of("DailyCalendar", daily),
                 Named.of("HolidayCalendar on a WeeklyCalendar", holidaysOnWeekdays),
                 Named.of("CronCalendar on a DailyCalendar on a MonthlyCalendar", cronOnDailyOnMonthly));
+    }
+
+    /**
+     * Gives an annual calendar in the time zone, or in none, that excludes the days of {@link #excludeHolidays}.
+     */
+    private static AnnualCalendar annual(final TimeZone zone, final TimeZone dayZone, final LocalTime time) {
+        final AnnualCalendar annual = zone == null ? new AnnualCalendar() : new AnnualCalendar(zone);
+        excludeHolidays(annual, dayZone, time);
+        annual.setDescription("Holidays in " + (zone == null ? "no time zone" : zone.getID()));
+        return annual;
+    }
+
+    /**
+     * Excludes New Year's Day, 29 February, Christmas Day and New Year's Eve from the calendar, each given at the time
+     * of day in the time zone.
+     */
+    private static void excludeHolidays(final AnnualCalendar calendar, final TimeZone zone, final LocalTime time) {
+        for (final String date : List.of("2027-01-01", "2028-02-29", "2027-12-25", "2027-12-31")) {
+            calendar.setDayExcluded(GregorianCalendar.from(LocalDate.parse(date).atTime(time).atZone(zone.toZoneId())),
+                    true);
+        }
     }
 
     private static WeeklyCalendar weekdays() {
@@ -530,6 +578,44 @@ public class StoreCalendarTest extends BaseTest{
         final TriggerFiredBundle bundle = results.get(0).getTriggerFiredBundle();
         assertThat(bundle, notNullValue());
         assertThat(bundle.getCalendar(), instanceOf(calendar.getClass()));
+    }
+
+    /**
+     * 2.0 stored an annual calendar's excluded days as the instants they were given, and read them back as those
+     * instants' dates in UTC.
+     */
+    @Test
+    public void anAnnualCalendarStoredBy20ReadsBackInItsTimeZone() throws Exception {
+        final long christmas = LocalDate.parse("2027-12-25").atStartOfDay(ADELAIDE.toZoneId()).toInstant().toEpochMilli();
+        final String calendarHashKey = schema.calendarHashKey(CALENDAR);
+        jedis.hset(calendarHashKey, Map.of(
+                "calendar_class", AnnualCalendar.class.getName(),
+                "calendar_json", "{\"timeZone\":\"Australia/Adelaide\",\"daysExcluded\":[" + christmas + "]}"));
+        jedis.sadd(schema.calendarsSet(), calendarHashKey);
+
+        final Calendar calendar = jobStore.retrieveCalendar(CALENDAR);
+
+        assertFalse(calendar.isTimeIncluded(noonIn(ADELAIDE, "2027-12-25")));
+        assertTrue(calendar.isTimeIncluded(noonIn(ADELAIDE, "2027-12-24")));
+    }
+
+    /**
+     * An annual calendar's excluded days are stored as noon on each in the calendar's time zone, which 2.0 reads back
+     * as those days in a time zone within 12 hours of UTC.
+     */
+    @Test
+    public void anAnnualCalendarsDaysAreStoredAsNoonInItsTimeZone() throws Exception {
+        jobStore.storeCalendar(CALENDAR, annual(ADELAIDE, ADELAIDE, LocalTime.MIDNIGHT), false, false);
+
+        final String json = jedis.hget(schema.calendarHashKey(CALENDAR), "calendar_json");
+        assertThat(json, containsString(Long.toString(noonIn(ADELAIDE, "2027-12-25"))));
+        final AnnualCalendar readBy20 = new ObjectMapper().readValue(json, AnnualCalendar.class);
+        assertFalse(readBy20.isTimeIncluded(noonIn(ADELAIDE, "2027-12-25")));
+        assertTrue(readBy20.isTimeIncluded(noonIn(ADELAIDE, "2027-12-24")));
+    }
+
+    private static long noonIn(final TimeZone zone, final String date) {
+        return LocalDate.parse(date).atTime(LocalTime.NOON).atZone(zone.toZoneId()).toInstant().toEpochMilli();
     }
 
     @Test

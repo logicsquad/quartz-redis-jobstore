@@ -249,10 +249,10 @@ jobs as it starts.
   Storing any other, such as a `CalendarIntervalTrigger` or a
   `DailyTimeIntervalTrigger`, fails.
 * **Calendars.** Each of Quartz's calendars can be stored, on base
-  calendars too, but an `AnnualCalendar` stores each excluded day as an
-  instant, and reads it back as that instant's date in UTC. So a day
-  given as midnight in a time zone ahead of UTC moves back a day. A
-  calendar of a class of your own is stored only if it can be read
+  calendars too. An `AnnualCalendar`'s excluded days are stored as days
+  in its time zone, or in the JVM's default when it has none, so give
+  it a time zone if schedulers in different time zones share the store.
+  A calendar of a class of your own is stored only if it can be read
   back: Jackson has to be able to write it as JSON, and make it again
   from that JSON.
 * **Job data.** Each value in a job's or a trigger's `JobDataMap` is

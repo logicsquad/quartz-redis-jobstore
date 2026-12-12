@@ -18,6 +18,7 @@ package net.joelinn.quartz.jobstore;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import net.joelinn.quartz.jobstore.mixin.AnnualCalendarModule;
 import net.joelinn.quartz.jobstore.mixin.BaseCalendarMixin;
 import net.joelinn.quartz.jobstore.mixin.CronCalendarMixin;
 import net.joelinn.quartz.jobstore.mixin.CronTriggerMixin;
@@ -318,6 +319,7 @@ public class RedisJobStore implements JobStore {
                 .addMixIn(CronCalendar.class, CronCalendarMixin.class)
                 .addMixIn(DailyCalendar.class, DailyCalendarMixin.class)
                 .addMixIn(HolidayCalendar.class, HolidayCalendarMixin.class)
+                .registerModule(new AnnualCalendarModule())
                 .setSerializationInclusion(JsonInclude.Include.NON_NULL);
 
         if (loadHelper != null && loadHelper.getClassLoader() != null) {
