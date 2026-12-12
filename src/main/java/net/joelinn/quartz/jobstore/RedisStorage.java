@@ -85,6 +85,11 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
             jedis.srem(redisSchema.jobGroupsSet(), jobGroupSetKey);
         }
 
+        // each trigger leaves its calendar's set of triggers, while its hash still names the calendar
+        for (String triggerHashKey : jobTriggerSetResponse.get()) {
+            leaveCalendar(triggerHashKey, jedis);
+        }
+
         // remove all triggers associated with this job
         pipe = jedis.pipelined();
         for (String triggerHashKey : jobTriggerSetResponse.get()) {
@@ -157,9 +162,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
             }
         }
 
-        if(isNullOrEmpty(trigger.getCalendarName())){
-            jedis.srem(redisSchema.calendarTriggersSetKey(trigger.getCalendarName()), triggerHashKey);
-        }
+        leaveCalendar(triggerHashKey, jedis);
         unsetTriggerState(triggerHashKey, jedis);
         jedis.del(triggerHashKey);
         jedis.del(redisSchema.triggerDataMapHashKey(triggerKey));
@@ -222,6 +225,10 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         Map<String, String> triggerMap = mapper.convertValue(trigger, new TypeReference<HashMap<String, String>>() {});
         triggerMap.put(TRIGGER_CLASS, trigger.getClass().getName());
 
+        if(exists){
+            // a trigger replaced leaves its old calendar's set of triggers; it joins its new one's below
+            leaveCalendar(triggerHashKey, jedis);
+        }
         Pipeline pipe = jedis.pipelined();
         pipe.hset(triggerHashKey, triggerMap);
         pipe.sadd(redisSchema.triggersSet(), triggerHashKey);
@@ -347,9 +354,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         pipe.sync();
 
         if(updateTriggers){
-            final String calendarTriggersSetKey = redisSchema.calendarTriggersSetKey(name);
-            Set<String> triggerHashKeys = jedis.smembers(calendarTriggersSetKey);
-            for (String triggerHashKey : triggerHashKeys) {
+            for (String triggerHashKey : triggersOnCalendar(name, jedis)) {
                 OperableTrigger trigger = retrieveTrigger(redisSchema.triggerKey(triggerHashKey), jedis);
                 long removed = jedis.zrem(redisSchema.triggerStateKey(RedisTriggerState.WAITING), triggerHashKey);
                 trigger.updateWithNewCalendar(calendar, misfireThreshold);
@@ -368,9 +373,7 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
      */
     @Override
     public boolean removeCalendar(String calendarName, Jedis jedis) throws JobPersistenceException {
-        final String calendarTriggersSetKey = redisSchema.calendarTriggersSetKey(calendarName);
-
-        if(jedis.scard(calendarTriggersSetKey) > 0){
+        if(!triggersOnCalendar(calendarName, jedis).isEmpty()){
             throw new JobPersistenceException(String.format("There are triggers pointing to calendar %s, so it cannot be removed.", calendarName));
         }
         final String calendarHashKey = redisSchema.calendarHashKey(calendarName);

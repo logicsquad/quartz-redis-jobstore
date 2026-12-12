@@ -59,6 +59,10 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * Name of trigger hash property which stores the number of times a trigger has fired, for the triggers that count
      */
     protected static final String TRIGGER_TIMES_TRIGGERED = "timesTriggered";
+    /**
+     * Name of trigger hash property which stores the name of the trigger's calendar, for a trigger that has one
+     */
+    protected static final String TRIGGER_CALENDAR_NAME = "calendarName";
 
     protected final RedisJobStoreSchema redisSchema;
 
@@ -303,6 +307,39 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
             storeTrigger(newTrigger, false, jedis);
         }
         return found;
+    }
+
+    /**
+     * Remove a stored trigger from its calendar's set of triggers, if it has a calendar. Call it before the trigger's
+     * hash is deleted or overwritten, as it reads the calendar's name from there.
+     * @param triggerHashKey the trigger's hash key
+     * @param jedis a thread-safe Redis connection
+     */
+    protected void leaveCalendar(final String triggerHashKey, T jedis) {
+        final String calendarName = jedis.hget(triggerHashKey, TRIGGER_CALENDAR_NAME);
+        if (!isNullOrEmpty(calendarName)) {
+            jedis.srem(redisSchema.calendarTriggersSetKey(calendarName), triggerHashKey);
+        }
+    }
+
+    /**
+     * Give the triggers on a calendar, dropping from its set of triggers any that no longer exist: before 2.1, a
+     * trigger removed stayed in its calendar's set.
+     * @param calendarName the calendar's name
+     * @param jedis a thread-safe Redis connection
+     * @return the hash keys of the triggers on the calendar
+     */
+    protected Set<String> triggersOnCalendar(final String calendarName, T jedis) {
+        final String calendarTriggersSetKey = redisSchema.calendarTriggersSetKey(calendarName);
+        final Set<String> triggerHashKeys = new HashSet<>();
+        for (final String triggerHashKey : jedis.smembers(calendarTriggersSetKey)) {
+            if (jedis.exists(triggerHashKey)) {
+                triggerHashKeys.add(triggerHashKey);
+            } else {
+                jedis.srem(calendarTriggersSetKey, triggerHashKey);
+            }
+        }
+        return triggerHashKeys;
     }
 
     /**

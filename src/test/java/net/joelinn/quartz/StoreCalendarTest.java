@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.quartz.Calendar;
 import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
+import org.quartz.TriggerKey;
 import org.quartz.impl.calendar.HolidayCalendar;
 import org.quartz.impl.triggers.CronTriggerImpl;
 
@@ -32,7 +33,9 @@ import java.util.Map;
 
 import static org.hamcrest.CoreMatchers.*;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
 import static org.junit.jupiter.api.Assertions.*;
@@ -42,6 +45,11 @@ import static org.junit.jupiter.api.Assertions.*;
  * 7/17/2014
  */
 public class StoreCalendarTest extends BaseTest{
+    /** The calendar {@link #getCronTrigger(String, String, org.quartz.JobKey)} gives a trigger */
+    private static final String CALENDAR = "testCalendar";
+
+    private static final String OTHER_CALENDAR = "otherCalendar";
+
     @Test
     public void storeCalendar() throws Exception {
         final String calendarName = "weekdayCalendar";
@@ -141,6 +149,99 @@ public class StoreCalendarTest extends BaseTest{
         jobStore.storeTrigger(trigger1, false);
 
         assertThrows(JobPersistenceException.class, () -> jobStore.removeCalendar(trigger1.getCalendarName()));
+    }
+
+    @Test
+    public void aRemovedTriggerLeavesItsCalendar() throws Exception {
+        final CronTriggerImpl trigger = storeTriggerOnCalendar("trigger1");
+
+        assertTrue(jobStore.removeTrigger(trigger.getKey()));
+
+        assertThat(jedis.smembers(schema.calendarTriggersSetKey(CALENDAR)), empty());
+        assertTrue(jobStore.removeCalendar(CALENDAR));
+    }
+
+    @Test
+    public void aTriggerReplacedThroughReplaceTriggerLeavesItsOldCalendar() throws Exception {
+        final CronTriggerImpl trigger = storeTriggerOnCalendar("trigger1");
+        final CronTriggerImpl replacement = getCronTrigger("trigger1", "group1", trigger.getJobKey());
+        replacement.setCalendarName(OTHER_CALENDAR);
+
+        assertTrue(jobStore.replaceTrigger(trigger.getKey(), replacement));
+
+        assertThat(jedis.smembers(schema.calendarTriggersSetKey(CALENDAR)), empty());
+        assertThat(jedis.smembers(schema.calendarTriggersSetKey(OTHER_CALENDAR)),
+                contains(schema.triggerHashKey(trigger.getKey())));
+        assertTrue(jobStore.removeCalendar(CALENDAR));
+    }
+
+    @Test
+    public void aTriggerStoredOverAnotherLeavesItsOldCalendar() throws Exception {
+        final CronTriggerImpl trigger = storeTriggerOnCalendar("trigger1");
+        final CronTriggerImpl replacement = getCronTrigger("trigger1", "group1", trigger.getJobKey());
+        replacement.setCalendarName(OTHER_CALENDAR);
+
+        jobStore.storeTrigger(replacement, true);
+
+        assertThat(jedis.smembers(schema.calendarTriggersSetKey(CALENDAR)), empty());
+        assertThat(jedis.smembers(schema.calendarTriggersSetKey(OTHER_CALENDAR)),
+                contains(schema.triggerHashKey(trigger.getKey())));
+        assertTrue(jobStore.removeCalendar(CALENDAR));
+    }
+
+    @Test
+    public void aRemovedJobsTriggersLeaveTheirCalendar() throws Exception {
+        final CronTriggerImpl trigger = storeTriggerOnCalendar("trigger1");
+
+        assertTrue(jobStore.removeJob(trigger.getJobKey()));
+
+        assertThat(jedis.smembers(schema.calendarTriggersSetKey(CALENDAR)), empty());
+        assertTrue(jobStore.removeCalendar(CALENDAR));
+    }
+
+    @Test
+    public void storingACalendarUpdatesTheTriggersLeftOnIt() throws Exception {
+        final CronTriggerImpl removed = storeTriggerOnCalendar("trigger1");
+        final CronTriggerImpl kept = getCronTrigger("trigger2", "group1", removed.getJobKey());
+        jobStore.storeTrigger(kept, false);
+        jobStore.removeTrigger(removed.getKey());
+
+        jobStore.storeCalendar(CALENDAR, getCalendar(), true, true);
+
+        assertThat(jedis.smembers(schema.calendarTriggersSetKey(CALENDAR)),
+                contains(schema.triggerHashKey(kept.getKey())));
+    }
+
+    /**
+     * Before 2.1, a removed trigger stayed in its calendar's set of triggers, so a store may hold some that no longer
+     * exist.
+     */
+    @Test
+    public void aCalendarDropsTriggersThatNoLongerExist() throws Exception {
+        jobStore.storeCalendar(CALENDAR, getCalendar(), false, false);
+        final String gone = schema.triggerHashKey(TriggerKey.triggerKey("gone", "group1"));
+        jedis.sadd(schema.calendarTriggersSetKey(CALENDAR), gone);
+
+        jobStore.storeCalendar(CALENDAR, getCalendar(), true, true);
+
+        assertThat(jedis.smembers(schema.calendarTriggersSetKey(CALENDAR)), empty());
+        jedis.sadd(schema.calendarTriggersSetKey(CALENDAR), gone);
+        assertTrue(jobStore.removeCalendar(CALENDAR));
+    }
+
+    /**
+     * Stores a calendar, a job and a trigger for the job on the calendar.
+     */
+    private CronTriggerImpl storeTriggerOnCalendar(final String triggerName) throws Exception {
+        jobStore.storeCalendar(CALENDAR, getCalendar(), false, false);
+        final JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+        final CronTriggerImpl trigger = getCronTrigger(triggerName, "group1", job.getKey());
+        assertEquals(CALENDAR, trigger.getCalendarName());
+        jobStore.storeTrigger(trigger, false);
+        assertThat(jedis.smembers(schema.calendarTriggersSetKey(CALENDAR)),
+                contains(schema.triggerHashKey(trigger.getKey())));
+        return trigger;
     }
 
     @Test
