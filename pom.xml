@@ -280,9 +280,9 @@
                 <artifactId>maven-javadoc-plugin</artifactId>
                 <version>${maven-javadoc-plugin.version}</version>
                 <configuration>
-                    <!-- Doclint stays off, as it was upstream, until the comments copied from
-                        Quartz's JobStore are fixed -->
-                    <doclint>none</doclint>
+                    <!-- Every doclint check, with a warning failing the build as an error does -->
+                    <doclint>all</doclint>
+                    <failOnWarnings>true</failOnWarnings>
                     <bottom><![CDATA[Copyright &#169; 2014 Joe Linn. Modifications copyright &#169; 2026 Logic Squad. Licensed under the <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache License, Version 2.0</a>.]]></bottom>
                 </configuration>
                 <executions>
