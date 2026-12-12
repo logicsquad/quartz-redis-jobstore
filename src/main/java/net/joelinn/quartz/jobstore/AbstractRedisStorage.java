@@ -1120,6 +1120,24 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
+     * Release those of the given triggers that this scheduler run still holds acquired, so that another scheduler can
+     * fire them at once, rather than once this run's check-in lapses
+     * @param triggerKeys the keys of the triggers that this run acquired, and hasn't fired or released
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger's state couldn't be changed
+     */
+    public void releaseAcquiredTriggers(Collection<TriggerKey> triggerKeys, T jedis) throws JobPersistenceException {
+        for (TriggerKey triggerKey : triggerKeys) {
+            final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
+            final Double score = jedis.zscore(redisSchema.triggerStateKey(RedisTriggerState.ACQUIRED), triggerHashKey);
+            if (score != null && holdsTrigger(triggerKey, jedis)) {
+                logger.debug(String.format("Releasing trigger %s, acquired by this scheduler.", triggerHashKey));
+                setTriggerState(RedisTriggerState.WAITING, score, triggerHashKey, jedis);
+            }
+        }
+    }
+
+    /**
      * Check this scheduler run in, so that the other schedulers sharing the store don't take it as stopped
      * @param jedis a thread-safe Redis connection
      */

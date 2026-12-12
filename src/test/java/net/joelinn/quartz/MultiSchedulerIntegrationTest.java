@@ -17,6 +17,7 @@
 package net.joelinn.quartz;
 
 import net.joelinn.junit.Retry;
+import net.joelinn.quartz.jobstore.RedisJobStore;
 import net.joelinn.quartz.jobstore.RedisJobStoreSchema;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
@@ -26,10 +27,12 @@ import org.quartz.*;
 import org.quartz.impl.StdSchedulerFactory;
 import org.quartz.impl.matchers.NameMatcher;
 import org.quartz.simpl.SimpleInstanceIdGenerator;
+import org.quartz.spi.OperableTrigger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.Jedis;
 
+import java.util.Date;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
@@ -179,6 +182,68 @@ public class MultiSchedulerIntegrationTest extends BaseIntegrationTest {
         }
     }
 
+
+    @Test
+    public void aTriggerAcquiredByASchedulerThatShutsDownIsFiredByAnother() throws Exception {
+        // the first scheduler would otherwise take the trigger
+        scheduler.standby();
+        Properties props = schedulerConfig();
+        props.setProperty(StdSchedulerFactory.PROP_SCHED_INSTANCE_NAME, "stalling");
+        props.setProperty(StdSchedulerFactory.PROP_SCHED_INSTANCE_ID, "stalling");
+        props.setProperty(StdSchedulerFactory.PROP_JOB_STORE_CLASS, StallingStore.class.getName());
+        final Scheduler stalling = new StdSchedulerFactory(props).getScheduler();
+        try {
+            stalling.setJobFactory(new RedisJobFactory());
+            scheduler2.setJobFactory(new RedisJobFactory());
+            StallingStore.acquired = new CountDownLatch(1);
+            stalling.start();
+            final JobDetail job = createJob(SchedulerIDCheckingJob.class, "testJob", "group");
+            final String triggerName = "test-trigger";
+            stalling.scheduleJob(job, TriggerBuilder.newTrigger().withIdentity(triggerName, "group")
+                    .startAt(new Date(System.currentTimeMillis() + 1000)).build());
+            await(StallingStore.acquired, 1500);
+
+            // Its scheduler thread, back from acquiring the trigger, finds itself halted, and neither fires nor
+            // releases it
+            stalling.shutdown(true);
+
+            final CountDownLatch done = new CountDownLatch(1);
+            scheduler2.getListenerManager().addTriggerListener(new CompleteListener(done),
+                    NameMatcher.triggerNameEquals(triggerName));
+            scheduler2.start();
+            await(done, 2000);
+            try (Jedis jedis = jedisPool.getResource()) {
+                assertThat(jedis.get(KEY_ID), equalTo(scheduler2.getSchedulerInstanceId()));
+            }
+        } finally {
+            stalling.shutdown();
+        }
+    }
+
+    /**
+     * A store that, once it has acquired a trigger, holds its scheduler's thread there until the scheduler halts it,
+     * so that the thread comes back with the trigger to find itself halted.
+     */
+    public static class StallingStore extends RedisJobStore {
+        /** Counted down once the store has acquired a trigger */
+        static volatile CountDownLatch acquired;
+
+        @Override
+        public List<OperableTrigger> acquireNextTriggers(long noLaterThan, int maxCount, long timeWindow)
+                throws JobPersistenceException {
+            final List<OperableTrigger> triggers = super.acquireNextTriggers(noLaterThan, maxCount, timeWindow);
+            if (!triggers.isEmpty() && acquired != null) {
+                acquired.countDown();
+                try {
+                    // until the scheduler halts its thread, which interrupts it
+                    Thread.sleep(10_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return triggers;
+        }
+    }
 
     private Thread getThreadByName(String threadName) {
         for (Thread t : Thread.getAllStackTraces().keySet()) {

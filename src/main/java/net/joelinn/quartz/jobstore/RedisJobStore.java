@@ -35,6 +35,7 @@ import redis.clients.jedis.exceptions.JedisException;
 import redis.clients.jedis.util.Pool;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -75,6 +76,13 @@ public class RedisJobStore implements JobStore {
      * Checks the scheduler in from a thread of the store's own, from when it starts until it shuts down
      */
     private ScheduledExecutorService checkIns;
+
+    /**
+     * The triggers the scheduler has acquired, and not yet fired or released, which {@link #shutdown()} releases. It
+     * changes as Redis does, under the store's lock, so that it's whole once {@code shutdown()} has waited for the
+     * operations in flight. A trigger in it that's no longer acquired is left alone.
+     */
+    private final Set<TriggerKey> acquired = ConcurrentHashMap.newKeySet();
 
     private static final String SHUT_DOWN = "The job store has shut down.";
 
@@ -358,13 +366,21 @@ public class RedisJobStore implements JobStore {
      * Quartz's {@code shutdown(false)} doesn't wait for its scheduler thread, and a JedisCluster reconnects after it
      * has been closed, so a store that went on working would let a scheduler that has shut down write, and look alive
      * to the others.</p>
+     *
+     * <p>Once they have, the store releases the triggers its scheduler acquired and didn't fire, so that another
+     * scheduler can fire them at once, rather than once this one's check-in lapses: Quartz's scheduler thread, halted
+     * while it waits to fire them, can stop without firing or releasing them. A non-concurrent job's triggers stay
+     * blocked, as the job may still be running, until the check-in lapses. A second call does nothing.</p>
      */
     @Override
     // JedisCluster is deprecated in favour of RedisClusterClient (#20)
     @SuppressWarnings("deprecation")
     public void shutdown() {
-        shutDown = true;
         synchronized (this) {
+            if (shutDown) {
+                return;
+            }
+            shutDown = true;
             if (checkIns != null) {
                 // a check-in in flight is waited for below, as the other operations are
                 checkIns.shutdown();
@@ -383,6 +399,10 @@ public class RedisJobStore implements JobStore {
             logger.warn("Shutting down with job store operations still in flight.");
         }
         try {
+            // with an operation in flight, this store may hold its lock in Redis, which isn't re-entrant
+            if (quiet && !acquired.isEmpty()) {
+                releaseAcquiredTriggers();
+            }
             if(jedisPool != null){
                 jedisPool.destroy();
             }
@@ -393,6 +413,32 @@ public class RedisJobStore implements JobStore {
             if (quiet) {
                 operations.writeLock().unlock();
             }
+        }
+    }
+
+    // Called by shutdown() once the store refuses its operations, so it takes the lock itself. A failure is only
+    // logged: the triggers are then released once the scheduler's check-in lapses.
+    private void releaseAcquiredTriggers() {
+        final long deadline = System.currentTimeMillis() + lockTimeout;
+        try {
+            final JedisCommands jedis = getResource();
+            try {
+                if (!storage.waitForLock(jedis, () -> System.currentTimeMillis() > deadline)) {
+                    logger.warn("Could not release the triggers the scheduler acquired: the store's lock wasn't free.");
+                    return;
+                }
+                try {
+                    storage.releaseAcquiredTriggers(acquired, jedis);
+                } finally {
+                    storage.unlock(jedis);
+                }
+            } finally {
+                if (jedis instanceof Jedis) {
+                    ((Jedis) jedis).close();
+                }
+            }
+        } catch (Exception e) {
+            logger.warn("Could not release the triggers the scheduler acquired.", e);
         }
     }
 
@@ -1225,7 +1271,10 @@ public class RedisJobStore implements JobStore {
         return doWithLock(new LockCallback<List<OperableTrigger>>() {
             @Override
             public List<OperableTrigger> doWithLock(JedisCommands jedis) throws JobPersistenceException {
-                return storage.acquireNextTriggers(noLaterThan, maxCount, timeWindow, jedis);
+                final List<OperableTrigger> triggers =
+                        storage.acquireNextTriggers(noLaterThan, maxCount, timeWindow, jedis);
+                triggers.forEach(trigger -> acquired.add(trigger.getKey()));
+                return triggers;
             }
         }, "Could not acquire next triggers.");
     }
@@ -1244,6 +1293,7 @@ public class RedisJobStore implements JobStore {
                 @Override
                 public Void doWithLock(JedisCommands jedis) throws JobPersistenceException {
                     storage.releaseAcquiredTrigger(trigger, jedis);
+                    acquired.remove(trigger.getKey());
                     return null;
                 }
             }, "Could not release acquired trigger.");
@@ -1268,7 +1318,14 @@ public class RedisJobStore implements JobStore {
         return doWithLock(new LockCallback<List<TriggerFiredResult>>() {
             @Override
             public List<TriggerFiredResult> doWithLock(JedisCommands jedis) throws JobPersistenceException {
-                return storage.triggersFired(triggers, jedis);
+                final List<TriggerFiredResult> results = storage.triggersFired(triggers, jedis);
+                // a trigger that wasn't fired, such as one whose calendar is gone, may still be acquired
+                for (TriggerFiredResult result : results) {
+                    if (result.getTriggerFiredBundle() != null) {
+                        acquired.remove(result.getTriggerFiredBundle().getTrigger().getKey());
+                    }
+                }
+                return results;
             }
         }, "Could not set triggers as fired.");
     }

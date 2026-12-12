@@ -225,6 +225,48 @@ public class TriggerRecoveryTest extends BaseTest {
     }
 
     @Test
+    public void aSchedulerThatShutsDownReleasesTheTriggersItAcquired() throws Exception {
+        final RedisJobStore stopping = newStore("stopping");
+        final RedisJobStore other = newStore("other");
+        final CronTriggerImpl trigger = storeJobAndTrigger("job", false, "trigger");
+        assertThat(acquire(stopping), contains(trigger.getKey()));
+
+        stopping.shutdown();
+
+        assertThat(acquire(other), contains(trigger.getKey()));
+    }
+
+    @Test
+    public void aSchedulerThatShutsDownLeavesAnotherSchedulersAcquiredTrigger() throws Exception {
+        final RedisJobStore stopping = newStore("stopping");
+        final RedisJobStore other = newStore("other");
+        storeJobAndTrigger("job1", false, "trigger1");
+        storeJobAndTrigger("job2", false, "trigger2");
+        assertThat(stopping.acquireNextTriggers(System.currentTimeMillis() + 5000, 1, 0), hasSize(1));
+        final List<OperableTrigger> acquired = other.acquireNextTriggers(System.currentTimeMillis() + 5000, 1, 0);
+        assertThat(acquired, hasSize(1));
+
+        stopping.shutdown();
+
+        assertThat(other.triggersFired(acquired), hasSize(1));
+    }
+
+    @Test
+    public void aSchedulerThatShutsDownKeepsTheBlockedTriggersOfAJobItsStillRunning() throws Exception {
+        final RedisJobStore stopping = newStore("stopping");
+        final RedisJobStore other = newStore("other");
+        final List<CronTriggerImpl> triggers = fireNonConcurrentJob(stopping);
+
+        // shutdown(false) doesn't wait for running jobs, which go on until they end, or the JVM does
+        stopping.shutdown();
+
+        assertThat(acquire(other), empty());
+        for (CronTriggerImpl trigger : triggers) {
+            assertTrue(isIn(RedisTriggerState.BLOCKED, trigger));
+        }
+    }
+
+    @Test
     public void aSchedulerRestartedWithTheSameIdGetsTheTriggerItsLastRunHeldOnceThatRunLapses() throws Exception {
         final CronTriggerImpl trigger = storeJobAndTrigger("job", false, "trigger");
         assertThat(acquire(jobStore), contains(trigger.getKey()));
