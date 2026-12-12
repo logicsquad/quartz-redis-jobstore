@@ -244,9 +244,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * Clear (delete!) all scheduling data - all {@link Job}s, {@link Trigger}s {@link Calendar}s.
      * @param jedis a thread-safe Redis connection
      * @throws JobPersistenceException if a job or trigger couldn't be removed
-     * @throws ClassNotFoundException declared, but not thrown
      */
-    public void clearAllSchedulingData(T jedis) throws JobPersistenceException, ClassNotFoundException {
+    public void clearAllSchedulingData(T jedis) throws JobPersistenceException {
         // delete triggers
         for (String jobHashKey : jedis.smembers(redisSchema.jobsSet())) {
             removeJob(redisSchema.jobKey(jobHashKey), jedis);
@@ -293,9 +292,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jedis a thread-safe Redis connection
      * @return the {@link org.quartz.JobDetail} of the desired job
      * @throws JobPersistenceException declared, but not thrown: a job that doesn't exist gives null
-     * @throws ClassNotFoundException declared, but not thrown
      */
-    public JobDetail retrieveJob(JobKey jobKey, T jedis) throws JobPersistenceException, ClassNotFoundException{
+    public JobDetail retrieveJob(JobKey jobKey, T jedis) throws JobPersistenceException{
         final String jobHashKey = redisSchema.jobHashKey(jobKey);
         final String jobDataMapHashKey = redisSchema.jobDataMapHashKey(jobKey);
 
@@ -345,9 +343,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jedis a thread-safe Redis connection
      * @return true if the trigger was found and removed
      * @throws JobPersistenceException if the trigger couldn't be read
-     * @throws ClassNotFoundException declared, but not thrown
      */
-    public boolean removeTrigger(TriggerKey triggerKey, T jedis) throws JobPersistenceException, ClassNotFoundException {
+    public boolean removeTrigger(TriggerKey triggerKey, T jedis) throws JobPersistenceException {
         return removeTrigger(triggerKey, true, jedis);
     }
 
@@ -359,9 +356,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jedis a thread-safe Redis connection
      * @return true if the trigger was found and removed
      * @throws JobPersistenceException if the trigger couldn't be read
-     * @throws ClassNotFoundException declared, but not thrown
      */
-    protected abstract boolean removeTrigger(TriggerKey triggerKey, boolean removeNonDurableJob, T jedis) throws JobPersistenceException, ClassNotFoundException;
+    protected abstract boolean removeTrigger(TriggerKey triggerKey, boolean removeNonDurableJob, T jedis) throws JobPersistenceException;
 
     /**
      * Remove a trigger, leaving its job, durable or not: one about to be replaced, or one of a job being removed.
@@ -370,12 +366,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @throws JobPersistenceException if the trigger couldn't be removed
      */
     protected void removeTriggerLeavingJob(TriggerKey triggerKey, T jedis) throws JobPersistenceException {
-        try {
-            removeTrigger(triggerKey, false, jedis);
-        } catch (ClassNotFoundException e) {
-            // only a job removed with its last trigger is loaded, and this leaves the job
-            throw new JobPersistenceException(String.format("Could not remove trigger %s.", triggerKey), e);
-        }
+        removeTrigger(triggerKey, false, jedis);
     }
 
     /**
@@ -406,9 +397,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jedis a thread-safe Redis connection
      * @return true if the target trigger was found, removed, and replaced
      * @throws JobPersistenceException if the new trigger is for another job, or a trigger couldn't be read or stored
-     * @throws ClassNotFoundException declared, but not thrown
      */
-    public boolean replaceTrigger(TriggerKey triggerKey, OperableTrigger newTrigger, T jedis) throws JobPersistenceException, ClassNotFoundException {
+    public boolean replaceTrigger(TriggerKey triggerKey, OperableTrigger newTrigger, T jedis) throws JobPersistenceException {
         OperableTrigger oldTrigger = retrieveTrigger(triggerKey, jedis);
         boolean found = oldTrigger != null;
         if(found){
@@ -1076,11 +1066,10 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jedis a thread-safe Redis connection
      * @return the acquired triggers
      * @throws JobPersistenceException if a trigger couldn't be read or stored
-     * @throws ClassNotFoundException declared, but not thrown
      */
     // zrangeByScoreWithScores() with a limit is deprecated in favour of ZRANGE ... BYSCORE, which needs Redis 6.2
     @SuppressWarnings("deprecation")
-    public List<OperableTrigger> acquireNextTriggers(long noLaterThan, int maxCount, long timeWindow, T jedis) throws JobPersistenceException, ClassNotFoundException {
+    public List<OperableTrigger> acquireNextTriggers(long noLaterThan, int maxCount, long timeWindow, T jedis) throws JobPersistenceException {
         releaseTriggersCron(jedis);
         setLastInstanceActiveTime(schedulerInstanceId, System.currentTimeMillis(), jedis);
         List<OperableTrigger> acquiredTriggers = new ArrayList<>();
@@ -1169,9 +1158,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * could be fired.
      * @throws JobPersistenceException if a trigger, its job or its calendar couldn't be read, or the trigger couldn't
      * be stored
-     * @throws ClassNotFoundException declared, but not thrown
      */
-    public abstract List<TriggerFiredResult> triggersFired(List<OperableTrigger> triggers, T jedis) throws JobPersistenceException, ClassNotFoundException;
+    public abstract List<TriggerFiredResult> triggersFired(List<OperableTrigger> triggers, T jedis) throws JobPersistenceException;
 
     /**
      * Determine if the given job class asks for its job data to be stored after each execution
@@ -1194,9 +1182,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param triggerInstCode the status of the completed job
      * @param jedis a thread-safe Redis connection
      * @throws JobPersistenceException if the trigger couldn't be read, or its state changed
-     * @throws ClassNotFoundException declared, but not thrown
      */
-    public abstract void triggeredJobComplete(OperableTrigger trigger, JobDetail jobDetail, Trigger.CompletedExecutionInstruction triggerInstCode, T jedis) throws JobPersistenceException, ClassNotFoundException;
+    public abstract void triggeredJobComplete(OperableTrigger trigger, JobDetail jobDetail, Trigger.CompletedExecutionInstruction triggerInstCode, T jedis) throws JobPersistenceException;
 
     /**
      * Check if a string is null or empty

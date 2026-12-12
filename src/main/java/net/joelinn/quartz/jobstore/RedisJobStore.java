@@ -495,11 +495,7 @@ public class RedisJobStore implements JobStore {
         return doWithLock(new LockCallback<JobDetail>() {
             @Override
             public JobDetail doWithLock(JedisCommands jedis) throws JobPersistenceException {
-                try {
-                    return storage.retrieveJob(jobKey, jedis);
-                } catch (ClassNotFoundException e) {
-                    throw new JobPersistenceException("Error retrieving job: " + e.getMessage(), e);
-                }
+                return storage.retrieveJob(jobKey, jedis);
             }
         }, "Could not retrieve job.");
     }
@@ -519,13 +515,9 @@ public class RedisJobStore implements JobStore {
                 final Set<JobKey> jobKeys = storage.getJobKeys(matcher, jedis);
                 List<JobDetail> jobs = new ArrayList<>(jobKeys.size());
                 for (JobKey jobKey : jobKeys) {
-                    try {
-                        final JobDetail job = storage.retrieveJob(jobKey, jedis);
-                        if (job != null) {
-                            jobs.add(job);
-                        }
-                    } catch (ClassNotFoundException e) {
-                        throw new JobPersistenceException("Error retrieving job: " + e.getMessage(), e);
+                    final JobDetail job = storage.retrieveJob(jobKey, jedis);
+                    if (job != null) {
+                        jobs.add(job);
                     }
                 }
                 return jobs;
@@ -578,11 +570,7 @@ public class RedisJobStore implements JobStore {
         return doWithLock(new LockCallback<Boolean>() {
             @Override
             public Boolean doWithLock(JedisCommands jedis) throws JobPersistenceException {
-                try {
-                    return storage.removeTrigger(triggerKey, jedis);
-                } catch (ClassNotFoundException e) {
-                    throw new JobPersistenceException("Error removing trigger: " + e.getMessage(), e);
-                }
+                return storage.removeTrigger(triggerKey, jedis);
             }
         }, "Could not remove trigger.");
     }
@@ -594,11 +582,7 @@ public class RedisJobStore implements JobStore {
             public Boolean doWithLock(JedisCommands jedis) throws JobPersistenceException {
                 boolean removed = triggerKeys.size() > 0;
                 for (TriggerKey triggerKey : triggerKeys) {
-                    try {
-                        removed = storage.removeTrigger(triggerKey, jedis) && removed;
-                    } catch (ClassNotFoundException e) {
-                        throw new JobPersistenceException(e.getMessage(), e);
-                    }
+                    removed = storage.removeTrigger(triggerKey, jedis) && removed;
                 }
                 return removed;
             }
@@ -620,11 +604,7 @@ public class RedisJobStore implements JobStore {
         return doWithLock(new LockCallback<Boolean>() {
             @Override
             public Boolean doWithLock(JedisCommands jedis) throws JobPersistenceException {
-                try {
-                    return storage.replaceTrigger(triggerKey, newTrigger, jedis);
-                } catch (ClassNotFoundException e) {
-                    throw new JobPersistenceException(e.getMessage(), e);
-                }
+                return storage.replaceTrigger(triggerKey, newTrigger, jedis);
             }
         }, "Could not remove trigger.");
     }
@@ -693,11 +673,7 @@ public class RedisJobStore implements JobStore {
         doWithLock(new LockCallbackWithoutResult() {
             @Override
             public Void doWithLock(JedisCommands jedis) throws JobPersistenceException {
-                try {
-                    storage.clearAllSchedulingData(jedis);
-                } catch (ClassNotFoundException e) {
-                    throw new JobPersistenceException("Could not clear scheduling data.");
-                }
+                storage.clearAllSchedulingData(jedis);
                 return null;
             }
         }, "Could not clear scheduling data.");
@@ -1203,11 +1179,7 @@ public class RedisJobStore implements JobStore {
         return doWithLock(new LockCallback<List<OperableTrigger>>() {
             @Override
             public List<OperableTrigger> doWithLock(JedisCommands jedis) throws JobPersistenceException {
-                try {
-                    return storage.acquireNextTriggers(noLaterThan, maxCount, timeWindow, jedis);
-                } catch (ClassNotFoundException e) {
-                    throw new JobPersistenceException(e.getMessage(), e);
-                }
+                return storage.acquireNextTriggers(noLaterThan, maxCount, timeWindow, jedis);
             }
         }, "Could not acquire next triggers.");
     }
@@ -1250,11 +1222,7 @@ public class RedisJobStore implements JobStore {
         return doWithLock(new LockCallback<List<TriggerFiredResult>>() {
             @Override
             public List<TriggerFiredResult> doWithLock(JedisCommands jedis) throws JobPersistenceException {
-                try {
-                    return storage.triggersFired(triggers, jedis);
-                } catch (ClassNotFoundException e) {
-                    throw new JobPersistenceException(e.getMessage(), e);
-                }
+                return storage.triggersFired(triggers, jedis);
             }
         }, "Could not set triggers as fired.");
     }
@@ -1277,11 +1245,7 @@ public class RedisJobStore implements JobStore {
             doWithLock(new LockCallbackWithoutResult() {
                 @Override
                 public Void doWithLock(JedisCommands jedis) throws JobPersistenceException {
-                    try {
-                        storage.triggeredJobComplete(trigger, jobDetail, triggerInstCode, jedis);
-                    } catch (ClassNotFoundException e) {
-                        logger.error("Could not handle job completion.", e);
-                    }
+                    storage.triggeredJobComplete(trigger, jobDetail, triggerInstCode, jedis);
                     return null;
                 }
             });
