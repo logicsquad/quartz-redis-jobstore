@@ -18,7 +18,7 @@ Add the dependency:
 <dependency>
     <groupId>net.logicsquad</groupId>
     <artifactId>quartz-redis-jobstore</artifactId>
-    <version>2.0</version>
+    <version>2.1</version>
 </dependency>
 ```
 
