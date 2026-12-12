@@ -23,13 +23,17 @@ import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
 import org.quartz.SimpleScheduleBuilder;
 import org.quartz.Trigger;
+import org.quartz.Trigger.CompletedExecutionInstruction;
 import org.quartz.TriggerBuilder;
+import org.quartz.impl.triggers.CronTriggerImpl;
 import org.quartz.spi.OperableTrigger;
 import org.quartz.spi.SchedulerSignaler;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisCluster;
 import redis.clients.jedis.JedisPool;
+import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.RedisClusterClient;
+import redis.clients.jedis.UnifiedJedis;
 import redis.clients.jedis.providers.PooledConnectionProvider;
 import redis.clients.jedis.providers.SentineledConnectionProvider;
 
@@ -176,7 +180,8 @@ public class RedisJobStoreTest extends BaseTest{
     }
 
     @Test
-    // JedisPool and JedisCluster are deprecated in favour of RedisClient and RedisClusterClient (#20)
+    // The setters for a pool and a cluster are deprecated, as jedis deprecates JedisPool and JedisCluster, and work
+    // until 3.0
     @SuppressWarnings("deprecation")
     public void aGivenPoolOrClusterIsUsed() throws Exception {
         final RedisJobStore store = new RedisJobStore();
@@ -196,6 +201,42 @@ public class RedisJobStoreTest extends BaseTest{
         }
     }
 
+    /**
+     * A client of jedis's given to the store is used for every command, in pipelines and, but on a cluster, in
+     * transactions, on connections it lends for them and the store gives back. The store closes it on shutdown.
+     */
+    @Test
+    public void aGivenClientIsUsed() throws Exception {
+        final Set<String> before = clientIds();
+        final RedisJobStore store = new RedisJobStore();
+        store.setInstanceId("givenClientTest");
+        final UnifiedJedis client = server.giveClient(store, 1);
+        store.initialize(null, mock(SchedulerSignaler.class));
+        final Set<String> opened;
+        try {
+            final JobDetail job = getJobDetail();
+            final CronTriggerImpl trigger = getCronTrigger("trigger", "group", job.getKey(), "* * * * * ?");
+            trigger.setCalendarName(null);
+            store.storeJobAndTrigger(job, trigger);
+            final List<OperableTrigger> acquired = store.acquireNextTriggers(System.currentTimeMillis() + 5000, 1, 0);
+            assertEquals(List.of(trigger.getKey()), acquired.stream().map(Trigger::getKey).toList());
+            assertEquals(1, store.triggersFired(acquired).size());
+            store.triggeredJobComplete(acquired.get(0), job, CompletedExecutionInstruction.NOOP);
+
+            assertEquals(Trigger.TriggerState.NORMAL, store.getTriggerState(trigger.getKey()));
+            assertTrue(jedis.exists(schema.jobHashKey(job.getKey())), "the job isn't in the client's database");
+            if (client instanceof RedisClient redisClient) {
+                assertEquals(0, redisClient.getPool().getNumActive(), "the store kept a connection it borrowed");
+            }
+            opened = clientIds();
+            opened.removeAll(before);
+            assertFalse(opened.isEmpty(), "the client has connections of its own");
+        } finally {
+            store.shutdown();
+        }
+        assertClosed(opened);
+    }
+
     @Test
     public void shutdownClosesTheStoresConnections() throws Exception {
         final Set<String> before = clientIds();
@@ -211,6 +252,13 @@ public class RedisJobStoreTest extends BaseTest{
 
         store.shutdown();
 
+        assertClosed(opened);
+    }
+
+    /**
+     * Checks that the server has dropped the connections with the given client ids.
+     */
+    private void assertClosed(final Set<String> opened) throws InterruptedException {
         // The server drops a closed connection from its list once it has read the close
         final long deadline = System.currentTimeMillis() + 2_000L;
         Set<String> open = clientIds();

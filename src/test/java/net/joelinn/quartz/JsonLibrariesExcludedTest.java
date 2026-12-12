@@ -24,7 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * Checks that the store runs without org.json and Gson, which its POM excludes from jedis. With neither on the test
  * classpath, every other test runs the store without them, in each mode. This also links the classes the store uses
- * for each mode, which would fail if they needed either library to load.
+ * for each mode, and for the clients an application can give it, which would fail if they needed either library to
+ * load.
  */
 public class JsonLibrariesExcludedTest {
     @ParameterizedTest
@@ -39,6 +40,8 @@ public class JsonLibrariesExcludedTest {
             "redis.clients.jedis.JedisCluster",
             "redis.clients.jedis.UnifiedJedis",
             "redis.clients.jedis.ClusterCommandObjects",
+            "redis.clients.jedis.RedisClient",
+            "redis.clients.jedis.RedisSentinelClient",
             "redis.clients.jedis.RedisClusterClient",
             "redis.clients.jedis.providers.PooledConnectionProvider",
             "redis.clients.jedis.providers.SentineledConnectionProvider"

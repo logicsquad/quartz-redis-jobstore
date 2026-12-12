@@ -107,6 +107,15 @@ Each property's name starts with `org.quartz.jobStore.`:
 | `soTimeout` | `3000` | How long to wait for a reply from Redis, in milliseconds |
 | `maxTotal` | `8` | The largest number of connections in the pool, or in each node's pool in a cluster |
 
+An application that creates the store itself can give it one of Jedis's
+clients before Quartz initializes it, in place of the connection
+properties: `setRedisClient()` for a single node,
+`setRedisSentinelClient()` for a master found through sentinels, or
+`setRedisClusterClient()` for a cluster. The store sends each command
+through the client, and closes it when the store shuts down.
+`setJedisPool()` and `setJedisCluster()` still work, but are
+deprecated, and go in 3.0.
+
 ## Building
 The tests run against servers in Docker, which
 [Testcontainers](https://testcontainers.com) starts, so Docker must be

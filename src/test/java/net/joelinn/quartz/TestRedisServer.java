@@ -18,13 +18,21 @@ package net.joelinn.quartz;
 import net.joelinn.quartz.jobstore.RedisJobStore;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.DockerImageName;
+import redis.clients.jedis.DefaultJedisClientConfig;
+import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.Jedis;
+import redis.clients.jedis.JedisClientConfig;
+import redis.clients.jedis.RedisClient;
+import redis.clients.jedis.RedisClusterClient;
+import redis.clients.jedis.RedisSentinelClient;
+import redis.clients.jedis.UnifiedJedis;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.IntStream;
 
@@ -168,6 +176,42 @@ public final class TestRedisServer {
             case CLUSTER -> {
                 config.setProperty(prefix + "redisCluster", "true");
                 config.setProperty(prefix + "host", entryHost() + ":" + entryPort());
+            }
+        }
+    }
+
+    /**
+     * Gives the given store a client of jedis's for this server, through the setter for its kind, as an application
+     * would in place of the store's properties. The client keeps jedis's defaults, so it negotiates RESP3.
+     *
+     * @param store the store, not yet initialized
+     * @param database the database a test asks for, which a cluster replaces with 0
+     * @return the client, which the store closes when it shuts down
+     */
+    public UnifiedJedis giveClient(final RedisJobStore store, final int database) {
+        final JedisClientConfig config = DefaultJedisClientConfig.builder().database(database(database)).build();
+        switch (mode) {
+            case SINGLE -> {
+                final RedisClient client = RedisClient.builder().hostAndPort(host, port).clientConfig(config).build();
+                store.setRedisClient(client);
+                return client;
+            }
+            case SENTINEL -> {
+                final RedisSentinelClient client = RedisSentinelClient.builder()
+                        .masterName(MASTER_GROUP_NAME)
+                        .sentinels(Set.of(new HostAndPort(entryHost(), entryPort())))
+                        .clientConfig(config)
+                        .build();
+                store.setRedisSentinelClient(client);
+                return client;
+            }
+            default -> {
+                final RedisClusterClient client = RedisClusterClient.builder()
+                        .nodes(Set.of(new HostAndPort(entryHost(), entryPort())))
+                        .clientConfig(config)
+                        .build();
+                store.setRedisClusterClient(client);
+                return client;
             }
         }
     }

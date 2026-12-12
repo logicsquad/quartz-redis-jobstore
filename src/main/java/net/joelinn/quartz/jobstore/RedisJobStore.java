@@ -206,7 +206,10 @@ public class RedisJobStore implements JobStore {
      * Gives the store a pool to use, in place of one built from its properties. The store destroys it on shutdown.
      * @param jedisPool the pool, of connections to a single node or through sentinels
      * @return this store
+     * @deprecated jedis deprecates its pools: give the store a {@link RedisClient} or a {@link RedisSentinelClient}
+     * instead. This goes in 3.0.
      */
+    @Deprecated
     public RedisJobStore setJedisPool(Pool<Jedis> jedisPool) {
         this.jedisPool = jedisPool;
         return this;
@@ -217,10 +220,48 @@ public class RedisJobStore implements JobStore {
      * Gives the store a cluster to use, in place of one built from its properties. The store closes it on shutdown.
      * @param jedisCluster the cluster
      * @return this store
+     * @deprecated jedis deprecates {@link JedisCluster}: give the store a {@link RedisClusterClient} instead. This goes
+     * in 3.0.
      */
-    @SuppressWarnings("deprecation")
+    @Deprecated
     public RedisJobStore setJedisCluster(JedisCluster jedisCluster) {
         this.client = jedisCluster;
+        return this;
+    }
+
+
+    /**
+     * Gives the store a client for a single node to use, in place of one built from its properties. The client lends
+     * a connection for each command the store sends. The store closes it on shutdown.
+     * @param redisClient the client
+     * @return this store
+     */
+    public RedisJobStore setRedisClient(RedisClient redisClient) {
+        this.client = redisClient;
+        return this;
+    }
+
+
+    /**
+     * Gives the store a client for a master found through sentinels to use, in place of one built from its
+     * properties. The client lends a connection for each command the store sends. The store closes it on shutdown.
+     * @param redisSentinelClient the client
+     * @return this store
+     */
+    public RedisJobStore setRedisSentinelClient(RedisSentinelClient redisSentinelClient) {
+        this.client = redisSentinelClient;
+        return this;
+    }
+
+
+    /**
+     * Gives the store a client for a cluster to use, in place of one built from its properties. The client lends a
+     * connection for each command the store sends. The store closes it on shutdown.
+     * @param redisClusterClient the client
+     * @return this store
+     */
+    public RedisJobStore setRedisClusterClient(RedisClusterClient redisClusterClient) {
+        this.client = redisClusterClient;
         return this;
     }
 
