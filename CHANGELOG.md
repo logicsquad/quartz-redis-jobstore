@@ -5,6 +5,136 @@ The format here is based on
 project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1] - 2026-12-13
+Fixes for bugs reported against the original project and found since,
+many of them in how schedulers that share a store take over from one
+that stops, and the move to Jedis's `RedisClient`. 2.1 reads what 2.0
+and 1.2.0 stored, but for the calendars they didn't store in full.
+Upgrade together all the schedulers that share a store, as a 2.0
+scheduler releases the triggers that 2.1 blocks while a non-concurrent
+job runs.
+
+### Added
+- `setRedisClient()`, `setRedisSentinelClient()` and
+  `setRedisClusterClient()`, which give the store a Jedis client that
+  the application builds. The store uses it a command at a time, as
+  Jedis means it to be used, and closes it on shutdown. #20
+- A job that requests recovery, and was running when its scheduler
+  stopped, is run again once that scheduler's check-in lapses, as in
+  Quartz's JDBC store. It runs from a one-shot trigger in the
+  `RECOVERING_JOBS` group, with `isRecovering()` true and the original
+  trigger's key. #42
+- Tests in every mode: each store test runs on a single node, through a
+  sentinel to its master, and on a cluster. #22
+- Javadoc for every public and protected member, which gives each
+  setter's unit, default and the modes it applies to. #35
+- An `Automatic-Module-Name` for the jar, `net.joelinn.quartz.jobstore`,
+  and reproducible builds. #23
+
+### Changed
+- The store builds its own connections with Jedis's newer API, rather
+  than as a `JedisPool`, `JedisSentinelPool` or `JedisCluster`: a
+  `RedisClusterClient` for a cluster, and for a single node or a
+  sentinel's master, a connection lent for each operation and tested as
+  it's lent, as 2.0's pools did. Every property carries over, and the
+  connections keep RESP2. #20
+- `RedisStorage` keeps the store's data in every mode, and its methods
+  take `JedisCommands` in place of `Jedis`. Code that calls or
+  subclasses the storages directly has to change. #20
+- The storages no longer declare a `ClassNotFoundException`, which they
+  never threw. That's binary compatible, but code that calls them
+  directly and catches it won't compile. #36
+- What the store keeps in Redis: a job's hash has a `requestsRecovery`
+  field; check-ins, trigger locks and job blocks hold a run id, the
+  instance id and a UUID, which is new at each start of the store; a new
+  hash, `fired_triggers`, records each firing of a job that requests
+  recovery until the job completes; and an `AnnualCalendar`'s days are
+  stored at noon in its time zone. 2.1 still understands the instance
+  ids that 2.0 stored. #17, #18, #42, #49
+- A trigger's fire instance id is unique to each firing, made of the
+  run's id and a count, where it was the same for every firing of the
+  trigger. #42
+- `storeCalendar()` reads a calendar back before it stores it, and fails
+  with a `JobPersistenceException` if it can't, leaving in place any
+  calendar it would have replaced. #47
+- Once it has shut down, the store refuses every operation, and
+  `shutdown()` waits for the operations in flight, for up to
+  `lockTimeout`. #31
+- The README is rewritten, with a quick start, an example for each mode,
+  how the store works, and its limitations in full. #24
+- The build needs Maven 3.6.3 or later. The integration tests wait with
+  `CountDownLatch` in place of ConcurrentUnit, and no longer rely on
+  timing that could fail one now and then. #23, #50
+
+### Deprecated
+- `setJedisPool()` and `setJedisCluster()`, in favour of the client
+  setters, and `RedisClusterStorage`, now an empty subclass of
+  `RedisStorage`. They work until they're removed in 3.0. #20
+
+### Removed
+- org.json and Gson, which Jedis brings but the store doesn't use. An
+  application that uses Jedis's RedisJSON commands has to declare Jedis
+  itself. #21
+
+### Fixed
+- A stopped scheduler's acquired triggers are released
+  `clusterCheckinInterval` after its last check-in, 4 minutes by
+  default, whatever the instance ids. They took up to 10 minutes, or
+  about 20 with a fixed id, and a live scheduler's acquired triggers
+  could be released from under it. #17
+- A scheduler whose worker threads are all busy is no longer taken as
+  stopped: the store checks it in from a thread of its own, at start and
+  then every quarter of `clusterCheckinInterval`, until it shuts down.
+  #38
+- A non-concurrent job's triggers stay blocked however long it runs.
+  After ten minutes they were released, so the job could start again.
+  #39
+- A scheduler that shuts down releases the triggers it acquired and
+  didn't fire, so that another fires them on time. #43
+- A store's shutdown closes a cluster's connections, and a
+  cluster-backed store no longer goes on working after it. #29, #31
+- A trigger whose class, or whose job's class, is missing is put in the
+  error state, as in Quartz's JDBC store, rather than stopping every
+  trigger being acquired. Once the class is back,
+  `resetTriggerFromErrorState()` lets it fire again. #37
+- A firing gives Quartz the time it was scheduled for, and that time
+  becomes the trigger's previous fire time, in place of the time the
+  store handled the firing, usually milliseconds later. A trigger's
+  count of its firings is kept. #14, #15, #19
+- A non-concurrent job no longer runs concurrently on a cluster, from
+  the trigger it fired or one stored while it ran. On a single node or
+  through a sentinel, its last firing is no longer fired again once its
+  scheduler's check-in lapses. #20, #25, #40
+- On a single node or through a sentinel, a change of a trigger's state
+  is a transaction, so one that fails no longer leaves the trigger in no
+  state. #16
+- A store given `setJedisPool()` or `setJedisCluster()` no longer fails
+  on every operation. #27
+- A trigger stored over another keeps nothing of the old one: none of
+  its fields or job data, nor its place in its job's or its calendar's
+  set of triggers. A job stored over another keeps none of its fields,
+  such as its description. #26, #30, #32, #41
+- A removed trigger leaves its calendar's set of triggers. A removed
+  job's triggers leave no job data behind, and a trigger group that
+  other triggers are still in is kept. #28, #33
+- Storing a calendar with `updateTriggers` stores its triggers' new fire
+  times, and completes a trigger it leaves none. #34
+- A resumed trigger group is no longer paused, a group paused by a
+  pattern is listed as paused, and a group paused while it had no
+  triggers is resumed by a pattern. #44
+- A job's `requestsRecovery()` is stored. A job stored before 2.1 reads
+  back with it `false` until it's stored again. #18
+- Each of Quartz's calendars is stored so that it reads back, on base
+  calendars too. A `CronCalendar`, a `DailyCalendar` or a calendar on a
+  base calendar didn't, so a trigger on one couldn't fire. A
+  `DailyCalendar`, or a calendar on a base calendar, that 2.0 stored has
+  to be stored again. #47
+- An `AnnualCalendar`'s excluded days no longer move back a day in a
+  time zone ahead of UTC. Days stored before 2.1 are read in the
+  calendar's time zone. #49
+- A `keyDelimiter` such as `|`, `.` or `*` no longer stops the store
+  reading its keys. #48
+
 ## [2.0] - 2026-12-10
 The first release of Logic Squad's fork, which carries the project on
 from Joe Linn's 1.2.0. It's published as
