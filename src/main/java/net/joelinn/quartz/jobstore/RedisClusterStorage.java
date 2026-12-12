@@ -291,14 +291,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
         jedis.sadd(redisSchema.calendarsSet(), calendarHashKey);
 
         if (updateTriggers) {
-            for (String triggerHashKey : triggersOnCalendar(name, jedis)) {
-                OperableTrigger trigger = retrieveTrigger(redisSchema.triggerKey(triggerHashKey), jedis);
-                long removed = jedis.zrem(redisSchema.triggerStateKey(RedisTriggerState.WAITING), triggerHashKey);
-                trigger.updateWithNewCalendar(calendar, misfireThreshold);
-                if (removed == 1) {
-                    setTriggerState(RedisTriggerState.WAITING, (double) trigger.getNextFireTime().getTime(), triggerHashKey, jedis);
-                }
-            }
+            updateTriggersOnCalendar(name, calendar, jedis);
         }
     }
 

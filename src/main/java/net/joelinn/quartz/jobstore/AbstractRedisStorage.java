@@ -69,6 +69,12 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     protected static final String TRIGGER_JOB_NAME = "jobName";
     protected static final String TRIGGER_JOB_GROUP = "jobGroup";
 
+    /**
+     * The states in which a trigger waits for its next fire time, which is its score
+     */
+    private static final List<RedisTriggerState> SCHEDULED_STATES = List.of(RedisTriggerState.WAITING,
+            RedisTriggerState.PAUSED, RedisTriggerState.BLOCKED, RedisTriggerState.PAUSED_BLOCKED);
+
     protected final RedisJobStoreSchema redisSchema;
 
     protected final ObjectMapper mapper;
@@ -379,6 +385,41 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
             }
         }
         return triggerHashKeys;
+    }
+
+    /**
+     * Update the triggers on a calendar just stored, as Quartz's {@code RAMJobStore} does. Each trigger's next fire
+     * time follows the calendar, and a trigger waiting for it, paused or blocked waits, in the same state, for the new
+     * time. One acquired fires as acquired, under the new calendar, and one complete or in error stays so. One the
+     * calendar leaves no fire time is complete, as one a misfire leaves none is.
+     * @param calendarName the calendar's name
+     * @param calendar the calendar
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger couldn't be retrieved
+     */
+    protected void updateTriggersOnCalendar(final String calendarName, final Calendar calendar, T jedis)
+            throws JobPersistenceException {
+        for (final String triggerHashKey : triggersOnCalendar(calendarName, jedis)) {
+            final OperableTrigger trigger = retrieveTrigger(redisSchema.triggerKey(triggerHashKey), jedis);
+            trigger.updateWithNewCalendar(calendar, misfireThreshold);
+            final Date nextFireTime = trigger.getNextFireTime();
+            jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME,
+                    nextFireTime != null ? Long.toString(nextFireTime.getTime()) : "");
+            for (final RedisTriggerState state : SCHEDULED_STATES) {
+                final String triggerStateKey = redisSchema.triggerStateKey(state);
+                if (jedis.zscore(triggerStateKey, triggerHashKey) != null) {
+                    if (nextFireTime != null) {
+                        // only its score changes: the trigger keeps its state, and any lock
+                        jedis.zadd(triggerStateKey, nextFireTime.getTime(), triggerHashKey);
+                    } else {
+                        setTriggerState(RedisTriggerState.COMPLETED, (double) System.currentTimeMillis(),
+                                triggerHashKey, jedis);
+                        signaler.notifySchedulerListenersFinalized(trigger);
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     /**

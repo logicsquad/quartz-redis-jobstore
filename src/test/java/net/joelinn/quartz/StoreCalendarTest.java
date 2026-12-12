@@ -18,13 +18,21 @@ package net.joelinn.quartz;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import net.joelinn.quartz.jobstore.RedisTriggerState;
 import org.junit.jupiter.api.Test;
 import org.quartz.Calendar;
+import org.quartz.CronScheduleBuilder;
+import org.quartz.JobBuilder;
 import org.quartz.JobDetail;
 import org.quartz.JobPersistenceException;
+import org.quartz.Trigger;
+import org.quartz.Trigger.CompletedExecutionInstruction;
+import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
 import org.quartz.impl.calendar.HolidayCalendar;
 import org.quartz.impl.triggers.CronTriggerImpl;
+import org.quartz.spi.OperableTrigger;
+import org.quartz.spi.TriggerFiredResult;
 
 import java.util.Date;
 import java.util.HashMap;
@@ -39,6 +47,8 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.verify;
 
 /**
  * Joe Linn
@@ -49,6 +59,8 @@ public class StoreCalendarTest extends BaseTest{
     private static final String CALENDAR = "testCalendar";
 
     private static final String OTHER_CALENDAR = "otherCalendar";
+
+    private static final String HOLIDAYS = "holidays";
 
     @Test
     public void storeCalendar() throws Exception {
@@ -227,6 +239,130 @@ public class StoreCalendarTest extends BaseTest{
         assertThat(jedis.smembers(schema.calendarTriggersSetKey(CALENDAR)), empty());
         jedis.sadd(schema.calendarTriggersSetKey(CALENDAR), gone);
         assertTrue(jobStore.removeCalendar(CALENDAR));
+    }
+
+    @Test
+    public void storingACalendarMovesItsWaitingTriggers() throws Exception {
+        final OperableTrigger trigger = storeNoonTrigger(getJobDetail(), "trigger1");
+        final HolidayCalendar holidays = excludingTheNextFireTimeOf(trigger);
+        final Date expected = nextFireTimeUnder(holidays, trigger);
+
+        jobStore.storeCalendar(HOLIDAYS, holidays, true, true);
+
+        assertEquals(expected, jobStore.retrieveTrigger(trigger.getKey()).getNextFireTime());
+        assertEquals(expected.getTime(), score(RedisTriggerState.WAITING, trigger));
+    }
+
+    @Test
+    public void storingACalendarMovesItsPausedTriggers() throws Exception {
+        final OperableTrigger trigger = storeNoonTrigger(getJobDetail(), "trigger1");
+        jobStore.pauseTrigger(trigger.getKey());
+        final HolidayCalendar holidays = excludingTheNextFireTimeOf(trigger);
+        final Date expected = nextFireTimeUnder(holidays, trigger);
+
+        jobStore.storeCalendar(HOLIDAYS, holidays, true, true);
+
+        assertEquals(expected, jobStore.retrieveTrigger(trigger.getKey()).getNextFireTime());
+        assertEquals(expected.getTime(), score(RedisTriggerState.PAUSED, trigger));
+        jobStore.resumeTrigger(trigger.getKey());
+        assertEquals(expected.getTime(), score(RedisTriggerState.WAITING, trigger));
+    }
+
+    @Test
+    public void storingACalendarMovesItsBlockedTriggers() throws Exception {
+        final JobDetail job = JobBuilder.newJob(TestJobNonConcurrent.class)
+                .withIdentity("nonConcurrentJob", "jobGroup")
+                .storeDurably()
+                .build();
+        final OperableTrigger blocked = storeNoonTrigger(job, "blocked");
+        final OperableTrigger fired = (OperableTrigger) TriggerBuilder.newTrigger()
+                .withIdentity("fired", "group1")
+                .forJob(job)
+                .startAt(new Date(System.currentTimeMillis() + 1_000L))
+                .build();
+        fired.computeFirstFireTime(null);
+        jobStore.storeTrigger(fired, false);
+        final List<OperableTrigger> acquired = jobStore.acquireNextTriggers(fired.getNextFireTime().getTime(), 1, 0);
+        assertEquals(fired.getKey(), acquired.get(0).getKey());
+        final List<TriggerFiredResult> results = jobStore.triggersFired(acquired);
+        assertEquals(Trigger.TriggerState.BLOCKED, jobStore.getTriggerState(blocked.getKey()));
+        final HolidayCalendar holidays = excludingTheNextFireTimeOf(blocked);
+        final Date expected = nextFireTimeUnder(holidays, blocked);
+
+        jobStore.storeCalendar(HOLIDAYS, holidays, true, true);
+
+        assertEquals(expected.getTime(), score(RedisTriggerState.BLOCKED, blocked));
+        jobStore.triggeredJobComplete(acquired.get(0), results.get(0).getTriggerFiredBundle().getJobDetail(),
+                CompletedExecutionInstruction.NOOP);
+        assertEquals(expected.getTime(), score(RedisTriggerState.WAITING, blocked));
+    }
+
+    @Test
+    public void storingACalendarCompletesATriggerItLeavesNoFireTime() throws Exception {
+        final OperableTrigger trigger = noonTrigger(getJobDetail(), "trigger1");
+        trigger.setEndTime(new Date(trigger.getNextFireTime().getTime() + 3_600_000L));
+        jobStore.storeTrigger(trigger, false);
+        final HolidayCalendar holidays = excludingTheNextFireTimeOf(trigger);
+        assertThat(nextFireTimeUnder(holidays, trigger), nullValue());
+
+        jobStore.storeCalendar(HOLIDAYS, holidays, true, true);
+
+        assertThat(jobStore.retrieveTrigger(trigger.getKey()).getNextFireTime(), nullValue());
+        assertEquals(Trigger.TriggerState.COMPLETE, jobStore.getTriggerState(trigger.getKey()));
+        verify(mockScheduleSignaler)
+                .notifySchedulerListenersFinalized(argThat(finalized -> finalized.getKey().equals(trigger.getKey())));
+    }
+
+    /**
+     * Stores the holiday calendar, with no holidays, the job, and a trigger for it on the calendar firing at noon
+     * daily.
+     */
+    private OperableTrigger storeNoonTrigger(final JobDetail job, final String name) throws Exception {
+        final OperableTrigger trigger = noonTrigger(job, name);
+        jobStore.storeTrigger(trigger, false);
+        return trigger;
+    }
+
+    /**
+     * Stores the holiday calendar, with no holidays, and the job, and gives a trigger for it on the calendar firing at
+     * noon daily.
+     */
+    private OperableTrigger noonTrigger(final JobDetail job, final String name) throws Exception {
+        if (jobStore.retrieveCalendar(HOLIDAYS) == null) {
+            jobStore.storeCalendar(HOLIDAYS, new HolidayCalendar(), false, false);
+        }
+        if (jobStore.retrieveJob(job.getKey()) == null) {
+            jobStore.storeJob(job, false);
+        }
+        final OperableTrigger trigger = (OperableTrigger) TriggerBuilder.newTrigger()
+                .withIdentity(name, "group1")
+                .forJob(job)
+                .withSchedule(CronScheduleBuilder.dailyAtHourAndMinute(12, 0))
+                .modifiedByCalendar(HOLIDAYS)
+                .build();
+        trigger.computeFirstFireTime(null);
+        return trigger;
+    }
+
+    private static HolidayCalendar excludingTheNextFireTimeOf(final Trigger trigger) {
+        final HolidayCalendar holidays = new HolidayCalendar();
+        holidays.addExcludedDate(trigger.getNextFireTime());
+        return holidays;
+    }
+
+    /**
+     * Gives the trigger's next fire time under the calendar, as Quartz works it out.
+     */
+    private static Date nextFireTimeUnder(final Calendar calendar, final OperableTrigger trigger) {
+        final OperableTrigger copy = (OperableTrigger) trigger.clone();
+        copy.updateWithNewCalendar(calendar, 60_000L);
+        return copy.getNextFireTime();
+    }
+
+    private long score(final RedisTriggerState state, final Trigger trigger) {
+        final Double score = jedis.zscore(schema.triggerStateKey(state), schema.triggerHashKey(trigger.getKey()));
+        assertThat("the trigger is " + state, score, notNullValue());
+        return score.longValue();
     }
 
     /**
