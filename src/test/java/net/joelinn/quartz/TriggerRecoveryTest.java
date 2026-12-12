@@ -16,6 +16,7 @@
 package net.joelinn.quartz;
 
 import net.joelinn.quartz.jobstore.RedisJobStore;
+import net.joelinn.quartz.jobstore.RedisTriggerState;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.quartz.JobDetail;
@@ -37,6 +38,7 @@ import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -48,6 +50,9 @@ public class TriggerRecoveryTest extends BaseTest {
 
     /** Long enough without checking in for a scheduler to be taken as dead */
     private static final long LAPSED = 5 * 60_000;
+
+    /** How long a scheduler's lock on a trigger lasts: the store's {@code TRIGGER_LOCK_TIMEOUT} */
+    private static final long TRIGGER_LOCK_TIMEOUT = 10 * 60_000;
 
     private final List<RedisJobStore> stores = new ArrayList<>();
 
@@ -94,6 +99,20 @@ public class TriggerRecoveryTest extends BaseTest {
     }
 
     @Test
+    public void aLapsedSchedulersPausedBlockedTriggerIsReleasedToPaused() throws Exception {
+        final RedisJobStore other = newStore("other");
+        assertThat(acquire(other), empty());
+        final List<CronTriggerImpl> triggers = fireNonConcurrentJob(jobStore);
+        jobStore.pauseTrigger(triggers.get(1).getKey());
+        assertTrue(isIn(RedisTriggerState.PAUSED_BLOCKED, triggers.get(1)));
+
+        lapse(FIRST);
+
+        assertThat(acquire(other), contains(triggers.get(0).getKey()));
+        assertTrue(isIn(RedisTriggerState.PAUSED, triggers.get(1)));
+    }
+
+    @Test
     public void anotherSchedulersAcquiredTriggerIsKeptWhileItChecksIn() throws Exception {
         final CronTriggerImpl trigger = storeJobAndTrigger("job", false, "trigger");
         assertThat(acquire(jobStore), contains(trigger.getKey()));
@@ -115,6 +134,43 @@ public class TriggerRecoveryTest extends BaseTest {
         for (CronTriggerImpl trigger : triggers) {
             assertEquals(Trigger.TriggerState.BLOCKED, jobStore.getTriggerState(trigger.getKey()));
         }
+    }
+
+    @Test
+    public void aLongNonConcurrentJobsTriggersStayBlocked() throws Exception {
+        final List<CronTriggerImpl> triggers = fireNonConcurrentJob(jobStore);
+
+        passTriggerLockTimeout(triggers);
+
+        assertThat(acquire(jobStore), empty());
+        for (CronTriggerImpl trigger : triggers) {
+            assertTrue(isIn(RedisTriggerState.BLOCKED, trigger));
+        }
+    }
+
+    @Test
+    public void anotherSchedulerKeepsALongNonConcurrentJobsTriggersBlocked() throws Exception {
+        final RedisJobStore other = newStore("other");
+        final List<CronTriggerImpl> triggers = fireNonConcurrentJob(jobStore);
+
+        passTriggerLockTimeout(triggers);
+
+        assertThat(acquire(other), empty());
+        for (CronTriggerImpl trigger : triggers) {
+            assertTrue(isIn(RedisTriggerState.BLOCKED, trigger));
+        }
+    }
+
+    @Test
+    public void aLongNonConcurrentJobsPausedTriggerStaysBlocked() throws Exception {
+        final List<CronTriggerImpl> triggers = fireNonConcurrentJob(jobStore);
+        jobStore.pauseTrigger(triggers.get(1).getKey());
+
+        passTriggerLockTimeout(triggers);
+
+        assertThat(acquire(jobStore), empty());
+        assertTrue(isIn(RedisTriggerState.BLOCKED, triggers.get(0)));
+        assertTrue(isIn(RedisTriggerState.PAUSED_BLOCKED, triggers.get(1)));
     }
 
     @Test
@@ -223,6 +279,22 @@ public class TriggerRecoveryTest extends BaseTest {
         final long time = System.currentTimeMillis();
         Thread.sleep(5);
         return time;
+    }
+
+    /**
+     * Makes it as if {@link #TRIGGER_LOCK_TIMEOUT} has passed since triggers were last released, and the given
+     * triggers' locks, if they have them, have expired.
+     */
+    private void passTriggerLockTimeout(final List<CronTriggerImpl> triggers) {
+        for (CronTriggerImpl trigger : triggers) {
+            jedis.del(schema.triggerLockKey(trigger.getKey()));
+        }
+        jedis.set(schema.lastTriggerReleaseTime(),
+                Long.toString(System.currentTimeMillis() - TRIGGER_LOCK_TIMEOUT - 1));
+    }
+
+    private boolean isIn(final RedisTriggerState state, final Trigger trigger) {
+        return jedis.zscore(schema.triggerStateKey(state), schema.triggerHashKey(trigger.getKey())) != null;
     }
 
     private boolean isFirstsCheckIn(final String checkIn) {

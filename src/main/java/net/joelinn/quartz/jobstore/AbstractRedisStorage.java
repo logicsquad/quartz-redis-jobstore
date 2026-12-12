@@ -962,10 +962,34 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
-     * Release the triggers held by scheduler runs that have stopped checking in, and those whose locks have expired:
-     * whenever a run's check-in has lapsed, and otherwise every {@link #TRIGGER_LOCK_TIMEOUT}. A lapsed run's check-in
-     * is then removed. A scheduler restarted is another run, so what it held before the restart is released once its
-     * last run lapses, whatever its instance id.
+     * Release triggers from the given blocked state to the new state unless their job is blocked by a scheduler run
+     * that has checked in within the cluster check interval, so that a non-concurrent job's triggers stay blocked for
+     * as long as it runs, however long that is, and are released once the run running it stops
+     * @param currentState the blocked state of the triggers to be released
+     * @param newState the state to release them to
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger's state couldn't be changed
+     */
+    protected void releaseBlockedTriggers(RedisTriggerState currentState, RedisTriggerState newState, T jedis)
+            throws JobPersistenceException {
+        for (Tuple triggerTuple : jedis.zrangeWithScores(redisSchema.triggerStateKey(currentState), 0, -1)) {
+            final List<String> job = jedis.hmget(triggerTuple.getElement(), TRIGGER_JOB_NAME, TRIGGER_JOB_GROUP);
+            // a trigger whose hash is gone has no job to wait for
+            if (job.get(0) == null
+                    || !isBlockedJob(redisSchema.jobHashKey(new JobKey(job.get(0), job.get(1))), jedis)) {
+                logger.debug(String.format("Changing state of blocked trigger %s from %s to %s.",
+                        triggerTuple.getElement(), currentState, newState));
+                setTriggerState(newState, triggerTuple.getScore(), triggerTuple.getElement(), jedis);
+            }
+        }
+    }
+
+    /**
+     * Release the triggers held by scheduler runs that have stopped checking in: whenever a run's check-in has lapsed,
+     * and otherwise every {@link #TRIGGER_LOCK_TIMEOUT}. An acquired trigger is released if its run has stopped or its
+     * lock has expired, and a blocked trigger if its job isn't blocked by a run that's still checking in. A lapsed
+     * run's check-in is then removed. A scheduler restarted is another run, so what it held before the restart is
+     * released once its last run lapses, whatever its instance id.
      * @param jedis a thread-safe Redis connection
      * @throws JobPersistenceException if a trigger's state couldn't be changed
      */
@@ -979,8 +1003,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
         }
         if (!lapsedRuns.isEmpty() || isTriggerLockTimeoutExceeded(jedis)) {
             releaseOrphanedTriggers(RedisTriggerState.ACQUIRED, RedisTriggerState.WAITING, jedis);
-            releaseOrphanedTriggers(RedisTriggerState.BLOCKED, RedisTriggerState.WAITING, jedis);
-            releaseOrphanedTriggers(RedisTriggerState.PAUSED_BLOCKED, RedisTriggerState.PAUSED, jedis);
+            releaseBlockedTriggers(RedisTriggerState.BLOCKED, RedisTriggerState.WAITING, jedis);
+            releaseBlockedTriggers(RedisTriggerState.PAUSED_BLOCKED, RedisTriggerState.PAUSED, jedis);
             settLastTriggerReleaseTime(now, jedis);
         }
         for (String lapsedRun : lapsedRuns) {
