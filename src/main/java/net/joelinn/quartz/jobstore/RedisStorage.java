@@ -221,14 +221,15 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         if(exists && !replaceExisting){
             throw new ObjectAlreadyExistsException(trigger);
         }
+        if(exists){
+            // The trigger replaced goes entirely, as in Quartz's own stores: its fields, its place in its job's and its
+            // calendar's sets of triggers, its state and its job data. Its job stays, though it may not be durable.
+            removeReplacedTrigger(trigger.getKey(), jedis);
+        }
 
         Map<String, String> triggerMap = mapper.convertValue(trigger, new TypeReference<HashMap<String, String>>() {});
         triggerMap.put(TRIGGER_CLASS, trigger.getClass().getName());
 
-        if(exists){
-            // a trigger replaced leaves its old calendar's set of triggers; it joins its new one's below
-            leaveCalendar(triggerHashKey, jedis);
-        }
         Pipeline pipe = jedis.pipelined();
         pipe.hset(triggerHashKey, triggerMap);
         pipe.sadd(redisSchema.triggersSet(), triggerHashKey);
@@ -239,18 +240,13 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
             final String calendarTriggersSetKey = redisSchema.calendarTriggersSetKey(trigger.getCalendarName());
             pipe.sadd(calendarTriggersSetKey, triggerHashKey);
         }
-        // a trigger replaced keeps none of the old one's job data
+        // job data left under the key by a trigger removed with its job (#33) isn't the new trigger's
         final String triggerDataMapHashKey = redisSchema.triggerDataMapHashKey(trigger.getKey());
         pipe.del(triggerDataMapHashKey);
         if (trigger.getJobDataMap() != null && !trigger.getJobDataMap().isEmpty()) {
             pipe.hset(triggerDataMapHashKey, getStringDataMap(trigger.getJobDataMap()));
         }
         pipe.sync();
-
-        if(exists){
-            // We're overwriting a previously stored instance of this trigger, so clear any existing trigger state.
-            unsetTriggerState(triggerHashKey, jedis);
-        }
 
         pipe = jedis.pipelined();
         Response<Boolean> triggerPausedResponse = pipe.sismember(redisSchema.pausedTriggerGroupsSet(), triggerGroupSetKey);

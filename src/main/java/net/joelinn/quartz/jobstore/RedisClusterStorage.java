@@ -155,15 +155,16 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
         if (exists && !replaceExisting) {
             throw new ObjectAlreadyExistsException(trigger);
         }
+        if (exists) {
+            // The trigger replaced goes entirely, as in Quartz's own stores: its fields, its place in its job's and its
+            // calendar's sets of triggers, its state and its job data. Its job stays, though it may not be durable.
+            removeReplacedTrigger(trigger.getKey(), jedis);
+        }
 
         Map<String, String> triggerMap = mapper.convertValue(trigger, new TypeReference<HashMap<String, String>>() {
         });
         triggerMap.put(TRIGGER_CLASS, trigger.getClass().getName());
 
-        if (exists) {
-            // a trigger replaced leaves its old calendar's set of triggers; it joins its new one's below
-            leaveCalendar(triggerHashKey, jedis);
-        }
         jedis.hset(triggerHashKey, triggerMap);
         jedis.sadd(redisSchema.triggersSet(), triggerHashKey);
         jedis.sadd(redisSchema.triggerGroupsSet(), triggerGroupSetKey);
@@ -173,16 +174,11 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
             final String calendarTriggersSetKey = redisSchema.calendarTriggersSetKey(trigger.getCalendarName());
             jedis.sadd(calendarTriggersSetKey, triggerHashKey);
         }
-        // a trigger replaced keeps none of the old one's job data
+        // job data left under the key by a trigger removed with its job (#33) isn't the new trigger's
         final String triggerDataMapHashKey = redisSchema.triggerDataMapHashKey(trigger.getKey());
         jedis.del(triggerDataMapHashKey);
         if (trigger.getJobDataMap() != null && !trigger.getJobDataMap().isEmpty()) {
             jedis.hset(triggerDataMapHashKey, getStringDataMap(trigger.getJobDataMap()));
-        }
-
-        if (exists) {
-            // We're overwriting a previously stored instance of this trigger, so clear any existing trigger state.
-            unsetTriggerState(triggerHashKey, jedis);
         }
 
         Boolean triggerPausedResponse = jedis.sismember(redisSchema.pausedTriggerGroupsSet(), triggerGroupSetKey);

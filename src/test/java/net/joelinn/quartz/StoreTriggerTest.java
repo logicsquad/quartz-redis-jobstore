@@ -161,6 +161,59 @@ public class StoreTriggerTest extends BaseTest{
     }
 
     @Test
+    public void aStoredReplacementKeepsNoneOfTheOldTriggersFields() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        oldTrigger.setEndTime(new Date(System.currentTimeMillis() + 86_400_000L));
+        assertThat(oldTrigger.getCalendarName(), notNullValue());
+        assertThat(oldTrigger.getDescription(), notNullValue());
+        storeJobAndTriggers(job, oldTrigger);
+
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        newTrigger.setCalendarName(null);
+        newTrigger.setDescription(null);
+        jobStore.storeTrigger(newTrigger, true);
+
+        OperableTrigger stored = jobStore.retrieveTrigger(newTrigger.getKey());
+        assertThat(stored.getCalendarName(), nullValue());
+        assertThat(stored.getEndTime(), nullValue());
+        assertThat(stored.getDescription(), nullValue());
+        assertThat(jobStore.getTriggerGroupNames(), containsInAnyOrder("triggerGroup"));
+    }
+
+    @Test
+    public void aStoredReplacementForAnotherJobLeavesTheOldJob() throws Exception {
+        JobDetail oldJob = getJobDetail("oldJob", "jobGroup");
+        JobDetail newJob = getJobDetail("newJob", "jobGroup");
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", oldJob.getKey());
+        storeJobAndTriggers(oldJob, oldTrigger);
+        jobStore.storeJob(newJob, false);
+
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", newJob.getKey());
+        jobStore.storeTrigger(newTrigger, true);
+
+        assertThat(jobStore.getTriggersForJob(oldJob.getKey()), hasSize(0));
+        assertThat(jobStore.getTriggersForJob(newJob.getKey()), hasSize(1));
+        // as in Quartz's own stores, the old job stays, though it isn't durable and has no triggers left
+        assertThat(jobStore.retrieveJob(oldJob.getKey()), notNullValue());
+        assertTrue(jobStore.removeJob(oldJob.getKey()));
+        assertThat(jobStore.retrieveTrigger(newTrigger.getKey()).getJobKey(), equalTo(newJob.getKey()));
+    }
+
+    @Test
+    public void aStoredReplacementInAPausedGroupIsPaused() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        storeJobAndTriggers(job, oldTrigger);
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("triggerGroup"));
+
+        jobStore.storeTrigger(getCronTrigger("trigger1", "triggerGroup", job.getKey()), true);
+
+        assertThat(jobStore.getTriggerState(oldTrigger.getKey()), equalTo(Trigger.TriggerState.PAUSED));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("triggerGroup"));
+    }
+
+    @Test
     public void aStoredReplacementWithoutDataDropsTheOldTriggersData() throws Exception {
         JobDetail job = getJobDetail();
         CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());

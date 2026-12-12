@@ -288,6 +288,21 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     protected abstract boolean removeTrigger(TriggerKey triggerKey, boolean removeNonDurableJob, T jedis) throws JobPersistenceException, ClassNotFoundException;
 
     /**
+     * Remove a trigger that another is about to replace, leaving its job, durable or not.
+     * @param triggerKey the key of the trigger to be removed
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if the trigger couldn't be removed
+     */
+    protected void removeReplacedTrigger(TriggerKey triggerKey, T jedis) throws JobPersistenceException {
+        try {
+            removeTrigger(triggerKey, false, jedis);
+        } catch (ClassNotFoundException e) {
+            // only a job removed with its last trigger is loaded, and this leaves the job
+            throw new JobPersistenceException("Could not remove the trigger replaced.", e);
+        }
+    }
+
+    /**
      * Remove (delete) the <code>{@link org.quartz.Trigger}</code> with the
      * given key, and store the new given one - which must be associated
      * with the same job.
