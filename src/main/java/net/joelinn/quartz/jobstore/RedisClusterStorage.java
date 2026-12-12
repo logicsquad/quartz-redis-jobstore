@@ -74,6 +74,8 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
             throw new ObjectAlreadyExistsException(jobDetail);
         }
 
+        // the job replaced goes entirely, so that a field the new job leaves out, such as its description, isn't kept
+        jedis.del(jobHashKey);
         jedis.hset(jobHashKey, (Map<String, String>) mapper.convertValue(jobDetail, new TypeReference<HashMap<String, String>>() {
         }));
         jedis.del(jobDataMapHashKey);

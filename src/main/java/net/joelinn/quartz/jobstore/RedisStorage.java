@@ -177,6 +177,8 @@ public class RedisStorage extends AbstractRedisStorage<Jedis> {
         }
 
         Pipeline pipe = jedis.pipelined();
+        // the job replaced goes entirely, so that a field the new job leaves out, such as its description, isn't kept
+        pipe.del(jobHashKey);
         pipe.hset(jobHashKey, (Map<String, String>) mapper.convertValue(jobDetail, new TypeReference<HashMap<String, String>>() {}));
         pipe.del(jobDataMapHashKey);
         if(jobDetail.getJobDataMap() != null && !jobDetail.getJobDataMap().isEmpty()){

@@ -499,6 +499,17 @@ public class StoreJobTest extends BaseTest{
     }
 
     @Test
+    public void aJobReplacedByOneWithNoDescriptionReadsBackWithNone() throws Exception {
+        JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+
+        jobStore.storeJob(job.getJobBuilder().withDescription(null).build(), true);
+
+        assertNull(jobStore.retrieveJob(job.getKey()).getDescription());
+        assertThat(jedis.hgetAll(schema.jobHashKey(job.getKey())), not(hasKey("description")));
+    }
+
+    @Test
     public void storedJobHasNoRenamedField() throws Exception {
         JobDetail job = getJobDetail();
         jobStore.storeJob(job, false);
