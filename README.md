@@ -264,7 +264,10 @@ jobs as it starts.
   triggers due at the same time fires first.
 * **Names.** The names and groups of jobs and triggers, and the names
   of calendars, can't contain `keyDelimiter`, as the store splits keys
-  on it to read them.
+  on it to read them. So `keyDelimiter` is best made of punctuation
+  other than `_`: the store's names for its keys and for the triggers
+  that recover jobs, and Quartz's own group names, such as `DEFAULT`,
+  have letters, digits and `_` in them.
 * **Scheduler names.** A scheduler's name isn't part of the store's
   keys, so schedulers with different names that use the same Redis,
   database and `keyPrefix` share one store. Give each its own

@@ -20,6 +20,7 @@ import org.quartz.TriggerKey;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Joe Linn
@@ -54,6 +55,11 @@ public class RedisJobStoreSchema {
     protected final String delimiter;
 
     /**
+     * Matches the delimiter as it is, though it may mean something in a regular expression
+     */
+    private final Pattern delimiterPattern;
+
+    /**
      * Creates a schema with no prefix, and the default delimiter, ":".
      */
     public RedisJobStoreSchema(){
@@ -76,6 +82,7 @@ public class RedisJobStoreSchema {
     public RedisJobStoreSchema(String prefix, String delimiter) {
         this.prefix = prefix;
         this.delimiter = delimiter;
+        this.delimiterPattern = Pattern.compile(delimiter, Pattern.LITERAL);
     }
 
     /**
@@ -340,16 +347,16 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     * Split a string on the configured delimiter
+     * Split a string on the configured delimiter, taken as it is rather than as a regular expression
      * @param string the string to split
      * @return a list comprised of the split parts of the given string
      */
     protected List<String> split(final String string){
         if (null!=prefix){
             //remove prefix before split
-            return Arrays.asList(string.substring(prefix.length()).split(delimiter));
+            return Arrays.asList(delimiterPattern.split(string.substring(prefix.length())));
         }else{
-            return Arrays.asList(string.split(delimiter));
+            return Arrays.asList(delimiterPattern.split(string));
         }
 
     }
