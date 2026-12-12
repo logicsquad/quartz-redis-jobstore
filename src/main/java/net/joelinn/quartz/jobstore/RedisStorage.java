@@ -383,7 +383,7 @@ public class RedisStorage extends AbstractRedisStorage<JedisCommands> {
      * @param updateTriggers if true, any existing triggers associated with the calendar will be updated
      * @param jedis a thread-safe Redis connection
      * @throws JobPersistenceException if the calendar exists and isn't to be replaced, can't be
-     * converted to JSON, or a trigger on it couldn't be read
+     * converted to JSON and read back, or a trigger on it couldn't be read
      */
     @Override
     public void storeCalendar(String name, Calendar calendar, boolean replaceExisting, boolean updateTriggers, JedisCommands jedis) throws JobPersistenceException{
@@ -397,6 +397,13 @@ public class RedisStorage extends AbstractRedisStorage<JedisCommands> {
             calendarMap.put(CALENDAR_JSON, mapper.writeValueAsString(calendar));
         } catch (JsonProcessingException e) {
             throw new JobPersistenceException("Unable to serialize calendar.", e);
+        }
+        // refuse a calendar that can't be read back, rather than fail when a trigger on it fires
+        try {
+            mapper.readValue(calendarMap.get(CALENDAR_JSON), calendar.getClass());
+        } catch (JsonProcessingException e) {
+            throw new JobPersistenceException(String.format("Calendar %s of class %s can't be read back once stored.",
+                    name, calendar.getClass().getName()), e);
         }
 
         try (Batch pipe = batch(jedis)) {

@@ -875,6 +875,7 @@ public class RedisJobStore implements JobStore {
      *                        re-computed with the new <code>Calendar</code>.
      * @throws org.quartz.ObjectAlreadyExistsException if a <code>Calendar</code> with the same name already
      *                                                 exists, and replaceExisting is set to false.
+     * @throws JobPersistenceException if the calendar can't be stored, as when it couldn't be read back once stored
      */
     @Override
     public void storeCalendar(final String name, final Calendar calendar, final boolean replaceExisting, final boolean updateTriggers) throws ObjectAlreadyExistsException, JobPersistenceException {

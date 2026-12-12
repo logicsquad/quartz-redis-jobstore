@@ -663,8 +663,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param replaceExisting if true, any existing calendar with the same name will be overwritten
      * @param updateTriggers if true, any existing triggers associated with the calendar will be updated
      * @param jedis a thread-safe Redis connection
-     * @throws JobPersistenceException if the calendar exists and isn't to be replaced, can't be converted to JSON, or
-     * a trigger on it couldn't be read
+     * @throws JobPersistenceException if the calendar exists and isn't to be replaced, can't be converted to JSON and
+     * read back, or a trigger on it couldn't be read
      */
     public abstract void storeCalendar(String name, Calendar calendar, boolean replaceExisting, boolean updateTriggers, T jedis) throws JobPersistenceException;
 

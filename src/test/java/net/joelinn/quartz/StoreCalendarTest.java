@@ -547,6 +547,34 @@ public class StoreCalendarTest extends BaseTest{
         assertEquals("Weekday mornings", calendar.getDescription());
     }
 
+    @Test
+    public void aCalendarThatCantBeReadBackIsntStored() throws Exception {
+        assertThrows(JobPersistenceException.class,
+                () -> jobStore.storeCalendar(CALENDAR, new UnreadableCalendar("Unreadable", 1), false, false));
+
+        assertThat(jobStore.getCalendarNames(), empty());
+        assertFalse(jedis.exists(schema.calendarHashKey(CALENDAR)));
+    }
+
+    @Test
+    public void aCalendarThatCantBeReadBackLeavesTheOneItWouldReplace() throws Exception {
+        jobStore.storeCalendar(CALENDAR, getCalendar(), false, false);
+
+        assertThrows(JobPersistenceException.class,
+                () -> jobStore.storeCalendar(CALENDAR, new UnreadableCalendar("Unreadable", 1), true, false));
+
+        assertThat(jobStore.retrieveCalendar(CALENDAR), instanceOf(WeeklyCalendar.class));
+    }
+
+    /**
+     * A calendar Jackson can't read back, as it has no constructor Jackson can use.
+     */
+    public static class UnreadableCalendar extends BaseCalendar {
+        public UnreadableCalendar(final String description, final int version) {
+            setDescription(description + " " + version);
+        }
+    }
+
     /**
      * Asserts that the calendars, and their base calendars, are of the same class, with the same description and time
      * zone, and that they include the same times.
