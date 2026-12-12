@@ -43,6 +43,14 @@ import java.util.*;
 public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
     private static final Logger logger = LoggerFactory.getLogger(RedisClusterStorage.class);
 
+    /**
+     * Creates storage that keeps the store's jobs, triggers and calendars in a cluster.
+     * @param redisSchema the schema, which gives the store's keys
+     * @param mapper converts jobs, triggers and calendars to and from their stored form
+     * @param signaler tells the scheduler of misfires, and of triggers that will fire no more
+     * @param schedulerInstanceId the scheduler's instance id
+     * @param lockTimeout how long, in milliseconds, the store's lock lasts if it isn't released
+     */
     public RedisClusterStorage(RedisJobStoreSchema redisSchema, ObjectMapper mapper, SchedulerSignaler signaler, String schedulerInstanceId, int lockTimeout) {
         super(redisSchema, mapper, signaler, schedulerInstanceId, lockTimeout);
     }
@@ -53,7 +61,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
      * @param jobDetail       the {@link JobDetail} object to be stored
      * @param replaceExisting if true, any existing job with the same group and name as the given job will be overwritten
      * @param jedis           a thread-safe Redis connection
-     * @throws ObjectAlreadyExistsException
+     * @throws ObjectAlreadyExistsException if the job exists, and isn't to be replaced
      */
     @Override
     @SuppressWarnings("unchecked")
@@ -125,8 +133,8 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
      * @param trigger         the trigger to be stored
      * @param replaceExisting true if an existing trigger with the same identity should be replaced
      * @param jedis           a thread-safe Redis connection
-     * @throws JobPersistenceException
-     * @throws ObjectAlreadyExistsException
+     * @throws JobPersistenceException if the trigger replaced couldn't be removed
+     * @throws ObjectAlreadyExistsException if the trigger exists, and isn't to be replaced
      */
     @Override
     public void storeTrigger(OperableTrigger trigger, boolean replaceExisting, JedisCluster jedis) throws JobPersistenceException {
@@ -271,7 +279,8 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
      * @param replaceExisting if true, any existing calendar with the same name will be overwritten
      * @param updateTriggers  if true, any existing triggers associated with the calendar will be updated
      * @param jedis           a thread-safe Redis connection
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if the calendar exists and isn't to be replaced, can't be
+     * converted to JSON, or a trigger on it couldn't be read
      */
     @Override
     public void storeCalendar(String name, Calendar calendar, boolean replaceExisting, boolean updateTriggers, JedisCluster jedis) throws JobPersistenceException {
@@ -446,7 +455,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
      * @param matcher matcher for the trigger groups to be paused
      * @param jedis   a thread-safe Redis connection
      * @return a collection of names of trigger groups which were matched and paused
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if a trigger's state couldn't be changed
      */
     @Override
     public Collection<String> pauseTriggers(GroupMatcher<TriggerKey> matcher, JedisCluster jedis) throws JobPersistenceException {
@@ -487,7 +496,7 @@ public class RedisClusterStorage extends AbstractRedisStorage<JedisCluster> {
      * @param groupMatcher the mather which will determine which job group should be paused
      * @param jedis        a thread-safe Redis connection
      * @return a collection of names of job groups which have been paused
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if a trigger couldn't be read, or its state changed
      */
     @Override
     public Collection<String> pauseJobs(GroupMatcher<JobKey> groupMatcher, JedisCluster jedis) throws JobPersistenceException {

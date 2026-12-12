@@ -126,8 +126,14 @@ public class RedisJobStore implements JobStore {
 
     private int misfireThreshold = 60_000;
 
+    /**
+     * The scheduler's instance id, given before the store is initialized
+     */
     protected String instanceId;
 
+    /**
+     * The storage, for a single node or a cluster, set up when the store is initialized
+     */
     protected AbstractRedisStorage storage;
 
     /**
@@ -161,6 +167,12 @@ public class RedisJobStore implements JobStore {
      */
     protected long clusterCheckinInterval = 4 * 60 * 1000;
 
+    /**
+     * Creates a store, which Quartz configures through its setters and then initializes.
+     */
+    public RedisJobStore() {
+    }
+
 
     /**
      * Gives the store a pool to use, in place of one built from its properties. The store destroys it on shutdown.
@@ -185,11 +197,22 @@ public class RedisJobStore implements JobStore {
     }
 
 
+    /**
+     * Sets how late a trigger may be to fire before it has misfired.
+     *
+     * @param misfireThreshold the threshold in milliseconds (60,000 unless set)
+     */
     public void setMisfireThreshold(int misfireThreshold) {
         this.misfireThreshold = misfireThreshold;
     }
 
 
+    /**
+     * Sets how long a scheduler sharing the store may go without checking in before it's taken as dead, and the
+     * triggers it acquired are released.
+     *
+     * @param interval the interval in milliseconds (240,000 unless set)
+     */
     public void setClusterCheckinInterval(long interval) {
         this.clusterCheckinInterval = interval;
     }
@@ -629,7 +652,7 @@ public class RedisJobStore implements JobStore {
      *
      * @param jobKey the identifier to check for
      * @return true if a Job exists with the given identifier
-     * @throws org.quartz.JobPersistenceException
+     * @throws org.quartz.JobPersistenceException if the store has shut down, or Redis fails
      */
     @Override
     public boolean checkExists(final JobKey jobKey) throws JobPersistenceException {
@@ -647,7 +670,7 @@ public class RedisJobStore implements JobStore {
      *
      * @param triggerKey the identifier to check for
      * @return true if a Trigger exists with the given identifier
-     * @throws org.quartz.JobPersistenceException
+     * @throws org.quartz.JobPersistenceException if the store has shut down, or Redis fails
      */
     @Override
     public boolean checkExists(final TriggerKey triggerKey) throws JobPersistenceException {
@@ -663,7 +686,7 @@ public class RedisJobStore implements JobStore {
      * Clear (delete!) all scheduling data - all {@link org.quartz.Job}s, {@link org.quartz.Trigger}s
      * {@link org.quartz.Calendar}s.
      *
-     * @throws org.quartz.JobPersistenceException
+     * @throws org.quartz.JobPersistenceException if the store has shut down, or the data couldn't all be removed
      */
     @Override
     public void clearAllSchedulingData() throws JobPersistenceException {
@@ -1304,7 +1327,7 @@ public class RedisJobStore implements JobStore {
      * @param callback operation(s) to be performed during lock
      * @param <T> return type
      * @return response from callback, if any
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if the store has shut down, or the callback or Redis fails
      */
     protected  <T> T doWithLock(LockCallback<T> callback) throws JobPersistenceException {
         return doWithLock(callback, null);
@@ -1317,7 +1340,7 @@ public class RedisJobStore implements JobStore {
      * @param errorMessage optional error message to include in exception should an error arise
      * @param <T> return class
      * @return the result of the actions performed while locked, if any
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if the store has shut down, or the callback or Redis fails
      */
     protected <T> T doWithLock(LockCallback<T> callback, String errorMessage) throws JobPersistenceException {
         if (errorMessage == null || errorMessage.isEmpty()) {
@@ -1390,44 +1413,100 @@ public class RedisJobStore implements JobStore {
     }
 
 
+    /**
+     * Work done while holding the store's lock
+     * @param <T> the type of the work's result
+     */
     protected interface LockCallback<T> {
+        /**
+         * Does the work, while the store's lock is held.
+         * @param jedis a connection to Redis
+         * @return the work's result, if any
+         * @throws JobPersistenceException if the work fails
+         */
         T doWithLock(JedisCommands jedis) throws JobPersistenceException;
     }
 
     private abstract class LockCallbackWithoutResult implements LockCallback<Void> {}
 
+    /**
+     * Sets how long the store's lock lasts if the scheduler holding it doesn't release it.
+     *
+     * @param lockTimeout the timeout in milliseconds (30,000 unless set)
+     */
     public void setLockTimeout(int lockTimeout) {
         this.lockTimeout = lockTimeout;
     }
 
+    /**
+     * Sets the lock timeout, as {@link #setLockTimeout(int)} does, from its string form.
+     *
+     * @param lockTimeout the timeout in milliseconds
+     */
     public void setLockTimeout(String lockTimeout){
         setLockTimeout(Integer.valueOf(lockTimeout));
     }
 
+    /**
+     * Sets the host to connect to. In cluster or Sentinel mode, it's a comma-separated list of the nodes or the
+     * sentinels, each as a host or as host:port.
+     *
+     * @param host the host, or hosts
+     */
     public void setHost(String host) {
         this.host = host;
     }
 
+    /**
+     * Sets the port to connect to: in cluster or Sentinel mode, the port of each host given without one.
+     *
+     * @param port the port (6379 unless set)
+     */
     public void setPort(int port) {
         this.port = port;
     }
 
+    /**
+     * Sets the port, as {@link #setPort(int)} does, from its string form.
+     *
+     * @param port the port
+     */
     public void setPort(String port){
         setPort(Integer.valueOf(port));
     }
 
+    /**
+     * Sets the number of the database to use, on a single node or through Sentinel. In cluster mode, it's not used.
+     *
+     * @param database the database number (0 unless set)
+     */
     public void setDatabase(int database){
         this.database = (short) database;
     }
 
+    /**
+     * Sets the database number, as {@link #setDatabase(int)} does, from its string form.
+     *
+     * @param database the database number
+     */
     public void setDatabase(String database){
         setDatabase(Short.valueOf(database));
     }
 
+    /**
+     * Sets whether to connect to a single node over TLS. In Sentinel or cluster mode, it's not used.
+     *
+     * @param ssl true to use TLS (false unless set)
+     */
     public void setSsl(boolean ssl){
         this.ssl = ssl;
     }
 
+    /**
+     * Sets whether to use TLS, as {@link #setSsl(boolean)} does, from its string form.
+     *
+     * @param ssl "true" to use TLS
+     */
     public void setSsl(String ssl){
         setSsl(Boolean.valueOf(ssl));
     }
@@ -1459,30 +1538,66 @@ public class RedisJobStore implements JobStore {
         this.maxTotal = maxTotal;
     }
 
+    /**
+     * Sets a prefix for every key that the store uses.
+     *
+     * @param keyPrefix the prefix (none unless set)
+     */
     public void setKeyPrefix(String keyPrefix) {
         this.keyPrefix = keyPrefix;
     }
 
+    /**
+     * Sets the delimiter between the parts of the store's keys.
+     *
+     * @param keyDelimiter the delimiter (":" unless set)
+     */
     public void setKeyDelimiter(String keyDelimiter) {
         this.keyDelimiter = keyDelimiter;
     }
 
+    /**
+     * Sets whether to connect to a cluster, whose nodes {@link #setHost(String)} lists.
+     *
+     * @param clustered true to connect to a cluster (false unless set)
+     */
     public void setRedisCluster(boolean clustered) {
         this.redisCluster = clustered;
     }
 
+    /**
+     * Sets whether to connect through Sentinel, to the master that {@link #setMasterGroupName(String)} names, by
+     * way of the sentinels that {@link #setHost(String)} lists.
+     *
+     * @param sentinel true to connect through Sentinel (false unless set)
+     */
     public void setRedisSentinel(boolean sentinel) {
         this.redisSentinel = sentinel;
     }
 
+    /**
+     * Sets the name of the master to connect to through Sentinel.
+     *
+     * @param masterGroupName the master's name
+     */
     public void setMasterGroupName(String masterGroupName) {
         this.masterGroupName = masterGroupName;
     }
 
+    /**
+     * Gives the password that the store connects with.
+     *
+     * @return the password, or null if there's none
+     */
     public String getPassword() {
         return password;
     }
 
+    /**
+     * Sets the password to connect with: in Sentinel mode, the master's.
+     *
+     * @param password the password (none unless set)
+     */
     public void setPassword(String password) {
         this.password = password;
     }

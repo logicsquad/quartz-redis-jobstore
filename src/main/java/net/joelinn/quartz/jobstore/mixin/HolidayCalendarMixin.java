@@ -23,14 +23,25 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 
 /**
+ * Stores a holiday calendar's excluded dates from its field, dates, rather than through its getter.
  * @author Joe Linn
  *         10/30/2016
  */
 public class HolidayCalendarMixin {
+    /**
+     * Not called: Jackson reads only the mixin's annotations.
+     */
+    public HolidayCalendarMixin() {
+    }
+
     @JsonProperty
     private TreeSet<Date> dates;
 
 
+    /**
+     * Ignored: the dates are stored from the field instead.
+     * @return null: Jackson reads only the annotation
+     */
     @JsonIgnore
     public SortedSet<Date> getExcludedDates() {
         return null;

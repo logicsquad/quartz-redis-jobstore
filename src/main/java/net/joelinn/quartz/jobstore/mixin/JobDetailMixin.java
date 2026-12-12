@@ -27,23 +27,50 @@ import org.quartz.JobKey;
  * 7/15/2014
  */
 public abstract class JobDetailMixin {
-     @JsonIgnore
+    /**
+     * Not called: Jackson reads only the mixin's annotations.
+     */
+    public JobDetailMixin() {
+    }
+
+    /**
+     * Ignored: the job's name and group are stored instead.
+     * @return the job's key
+     */
+    @JsonIgnore
     public abstract JobKey getKey();
 
+    /**
+     * Ignored: the job's data map is stored in a hash of its own.
+     * @return the job's data map
+     */
     @JsonIgnore
     public abstract JobDataMap getJobDataMap();
 
+    /**
+     * Ignored: it's made from the job.
+     * @return a builder for the job
+     */
     @JsonIgnore
     public abstract JobBuilder getJobBuilder();
 
+    /**
+     * Ignored: it's made from the job's group and name.
+     * @return the job's full name
+     */
     @JsonIgnore
     public abstract String getFullName();
 
+    /**
+     * Ignored: it's read from the job class's annotation.
+     * @return whether the job's data is stored after each execution
+     */
     @JsonIgnore
     public abstract boolean isPersistJobDataAfterExecution();
 
     /**
      * The name of this getter up to Quartz 2.4.
+     * @return whether the job's class disallows concurrent execution
      */
     @JsonIgnore
     public abstract boolean isConcurrentExectionDisallowed();
@@ -51,10 +78,15 @@ public abstract class JobDetailMixin {
     /**
      * The name of this getter from Quartz 2.5 on. Ignoring it keeps the stored form as it was, and lets a job
      * stored with it, as 1.2.0 stored jobs under Quartz 2.5, be read.
+     * @return whether the job's class disallows concurrent execution
      */
     @JsonIgnore
     public abstract boolean isConcurrentExecutionDisallowed();
 
+    /**
+     * Reads the job's durability, stored as durable, after its getter, isDurable().
+     * @param d whether the job is durable
+     */
     @JsonProperty("durable")
     public abstract void setDurability(boolean d);
 }

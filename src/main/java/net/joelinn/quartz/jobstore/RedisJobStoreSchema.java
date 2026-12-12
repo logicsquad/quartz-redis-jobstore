@@ -26,20 +26,42 @@ import java.util.List;
  * 7/14/2014
  */
 public class RedisJobStoreSchema {
+    /**
+     * The delimiter between the parts of a key, unless another is given
+     */
     protected static final String DEFAULT_DELIMITER = ":";
+    /**
+     * Name of the set of all jobs
+     */
     protected static final String JOBS_SET = "jobs";
+    /**
+     * Name of the set of all job groups
+     */
     protected static final String JOB_GROUPS_SET = "job_groups";
+    /**
+     * Name of the store's lock
+     */
     protected static final String LOCK = "lock";
 
+    /**
+     * Prepended to every key
+     */
     protected final String prefix;
 
+    /**
+     * Separates the parts of a key
+     */
     protected final String delimiter;
 
+    /**
+     * Creates a schema with no prefix, and the default delimiter, ":".
+     */
     public RedisJobStoreSchema(){
         this("");
     }
 
     /**
+     * Creates a schema with the given prefix, and the default delimiter, ":".
      * @param prefix the prefix to be prepended to all redis keys
      */
     public RedisJobStoreSchema(String prefix){
@@ -47,6 +69,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Creates a schema with the given prefix and delimiter.
      * @param prefix the prefix to be prepended to all redis keys
      * @param delimiter the delimiter to be used to separate key segments
      */
@@ -56,7 +79,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
+     * Gives the key of the store's lock.
      * @return the redis key used for locking
      */
     public String lockKey(){
@@ -64,6 +87,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of all jobs.
      * @return the redis key for the set containing all job keys
      */
     public String jobsSet(){
@@ -71,6 +95,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of all job groups.
      * @return the redis key for the set containing all job group keys
      */
     public String jobGroupsSet(){
@@ -78,8 +103,8 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
-     * @param jobKey
+     * Gives the key of a job's hash.
+     * @param jobKey the job's key
      * @return the redis key associated with the given {@link org.quartz.JobKey}
      */
     public String jobHashKey(final JobKey jobKey){
@@ -87,8 +112,8 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
-     * @param jobKey
+     * Gives the key of a job's data map.
+     * @param jobKey the job's key
      * @return the redis key associated with the job data for the given {@link org.quartz.JobKey}
      */
     public String jobDataMapHashKey(final JobKey jobKey){
@@ -96,8 +121,8 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
-     * @param jobKey
+     * Gives the key of the set of a job's group.
+     * @param jobKey the job's key
      * @return the key associated with the group set for the given {@link org.quartz.JobKey}
      */
     public String jobGroupSetKey(final JobKey jobKey){
@@ -105,7 +130,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
+     * Gives the job key that a job's hash key holds.
      * @param jobHashKey the hash key for a job
      * @return the {@link org.quartz.JobKey} object describing the job
      */
@@ -115,7 +140,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
+     * Gives the name of the job group whose set has the given key.
      * @param jobGroupSetKey the redis key for a job group set
      * @return the name of the job group
      */
@@ -124,6 +149,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of a job's triggers.
      * @param jobKey the job key for which to get a trigger set key
      * @return the key associated with the set of triggers for the given {@link org.quartz.JobKey}
      */
@@ -132,6 +158,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of blocked jobs.
      * @return the key associated with the set of blocked jobs
      */
     public String blockedJobsSet(){
@@ -139,7 +166,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
+     * Gives the key of a trigger's hash.
      * @param triggerKey a trigger key
      * @return the redis key associated with the given {@link org.quartz.TriggerKey}
      */
@@ -148,8 +175,8 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
-     * @param triggerKey
+     * Gives the key of a trigger's data map.
+     * @param triggerKey the trigger's key
      * @return the redis key associated with the trigger data for the given {@link org.quartz.TriggerKey}
      */
     public String triggerDataMapHashKey(final TriggerKey triggerKey){
@@ -157,7 +184,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
+     * Gives the trigger key that a trigger's hash key holds.
      * @param triggerHashKey the hash key for a trigger
      * @return the {@link org.quartz.TriggerKey} object describing the desired trigger
      */
@@ -167,7 +194,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
+     * Gives the name of the trigger group whose set has the given key.
      * @param triggerGroupSetKey the redis key for a trigger group set
      * @return the name of the trigger group represented by the given redis key
      */
@@ -176,6 +203,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of a trigger's group.
      * @param triggerKey a trigger key
      * @return the redis key associated with the group of the given {@link org.quartz.TriggerKey}
      */
@@ -184,6 +212,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of all triggers.
      * @return the key of the set containing all trigger keys
      */
     public String triggersSet(){
@@ -191,6 +220,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of all trigger groups.
      * @return the key of the set containing all trigger group keys
      */
     public String triggerGroupsSet(){
@@ -198,6 +228,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of paused trigger groups.
      * @return the key of the set containing paused trigger group keys
      */
     public String pausedTriggerGroupsSet(){
@@ -205,6 +236,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the sorted set of the triggers in a state.
      * @param state a {@link net.joelinn.quartz.jobstore.RedisTriggerState}
      * @return the key of a set containing the keys of triggers which are in the given state
      */
@@ -213,7 +245,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
+     * Gives the key of a trigger's lock.
      * @param triggerKey the key of the trigger for which to retrieve a lock key
      * @return the redis key for the lock state of the given trigger
      */
@@ -222,7 +254,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
+     * Gives the key that holds the id of the scheduler blocking a job.
      * @param jobKey the key of the job for which to retrieve a block key
      * @return the redis key for the blocked state of the given job
      */
@@ -231,6 +263,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the time at which orphaned triggers were last released.
      * @return the key which holds the time at which triggers were last released
      */
     public String lastTriggerReleaseTime(){
@@ -238,6 +271,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the hash of schedulers' last active times.
      * @return the key which holds a hash of scheduler instance ids to last active time
      */
     public String lastInstanceActiveTime(){
@@ -245,6 +279,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of paused job groups.
      * @return the key of the set containing paused job groups
      */
     public String pausedJobGroupsSet(){
@@ -252,6 +287,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of a calendar's triggers.
      * @param calendarName the name of the calendar for which to retrieve a key
      * @return the redis key for the set containing trigger keys for the given calendar name
      */
@@ -260,6 +296,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of a calendar's hash.
      * @param calendarName the name of the calendar for which to retrieve a key
      * @return the redis key for the calendar with the given name
      */
@@ -268,7 +305,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
-     *
+     * Gives the name of the calendar whose hash has the given key.
      * @param calendarHashKey the redis key for a calendar
      * @return the name of the calendar represented by the given key
      */
@@ -277,6 +314,7 @@ public class RedisJobStoreSchema {
     }
 
     /**
+     * Gives the key of the set of all calendars.
      * @return the key of the set containing all calendar keys
      */
     public String calendarsSet(){
