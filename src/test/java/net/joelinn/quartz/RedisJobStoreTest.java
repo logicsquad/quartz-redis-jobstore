@@ -29,6 +29,9 @@ import org.quartz.spi.SchedulerSignaler;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisCluster;
 import redis.clients.jedis.JedisPool;
+import redis.clients.jedis.RedisClusterClient;
+import redis.clients.jedis.providers.PooledConnectionProvider;
+import redis.clients.jedis.providers.SentineledConnectionProvider;
 
 import java.lang.reflect.Field;
 import java.net.InetAddress;
@@ -131,20 +134,25 @@ public class RedisJobStoreTest extends BaseTest{
     }
 
     /**
-     * Gives the store's pools: its one pool, or a cluster's pool for each node.
+     * Gives the pools of the connections the store built from its properties: one, for a single node or a sentinel's
+     * master, or one for each of a cluster's nodes.
      */
-    // JedisCluster is deprecated in favour of RedisClusterClient, and the store still uses it
-    @SuppressWarnings("deprecation")
     private static List<GenericObjectPool<?>> pools(RedisJobStore store) throws ReflectiveOperationException {
-        final Field cluster = RedisJobStore.class.getDeclaredField("jedisCluster");
-        cluster.setAccessible(true);
-        final JedisCluster jedisCluster = (JedisCluster) cluster.get(store);
-        if (jedisCluster != null) {
-            return new ArrayList<>(jedisCluster.getClusterNodes().values());
+        if (field(store, RedisJobStore.class, "client") instanceof RedisClusterClient cluster) {
+            return new ArrayList<>(cluster.getClusterNodes().values());
         }
-        final Field pool = RedisJobStore.class.getDeclaredField("jedisPool");
-        pool.setAccessible(true);
-        return List.of((GenericObjectPool<?>) pool.get(store));
+        final Object provider = field(store, RedisJobStore.class, "connectionProvider");
+        if (provider instanceof PooledConnectionProvider pooled) {
+            return List.of(pooled.getPool());
+        }
+        // The provider keeps a pool for the master the sentinels last gave it, and doesn't show it
+        return List.of((GenericObjectPool<?>) field(provider, SentineledConnectionProvider.class, "pool"));
+    }
+
+    private static Object field(Object object, Class<?> type, String name) throws ReflectiveOperationException {
+        final Field field = type.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(object);
     }
 
     @Test

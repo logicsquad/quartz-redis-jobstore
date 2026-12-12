@@ -32,8 +32,12 @@ import org.slf4j.LoggerFactory;
 import redis.clients.jedis.*;
 import redis.clients.jedis.commands.JedisCommands;
 import redis.clients.jedis.exceptions.JedisException;
+import redis.clients.jedis.providers.ConnectionProvider;
+import redis.clients.jedis.providers.PooledConnectionProvider;
+import redis.clients.jedis.providers.SentineledConnectionProvider;
 import redis.clients.jedis.util.Pool;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -54,13 +58,22 @@ public class RedisJobStore implements JobStore {
      */
     private static final long ACQUIRE_RETRY_DELAY = 15_000L;
 
+    /**
+     * A pool given to the store, which lends it a connection for each operation
+     */
     private Pool<Jedis> jedisPool;
 
-    // jedis deprecates JedisCluster, JedisPool, JedisSentinelPool and JedisPoolConfig in favour of RedisClient and
-    // its kin, which borrow a connection for each command and negotiate RESP3. 2.0 keeps 1.2.0's clients and so its
-    // behaviour, and those that use them say so; the move is for 2.1.
-    @SuppressWarnings("deprecation")
-    private JedisCluster jedisCluster;
+    /**
+     * A client given to the store, or a cluster's client built from its properties, which lends a connection for each
+     * command
+     */
+    private UnifiedJedis client;
+
+    /**
+     * Built from the store's properties for a single node, or a master found through sentinels: lends the store a
+     * connection for each operation, as 2.0's pools did
+     */
+    private ConnectionProvider connectionProvider;
 
     /**
      * Set once the store has shut down, after which it refuses every operation rather than reconnect
@@ -127,13 +140,13 @@ public class RedisJobStore implements JobStore {
     protected String keyDelimiter = ":";
 
     /**
-     * Set to true if a {@link JedisCluster} should be used. {@link #host} will be split on ',', and the resulting
-     * strings will be used as hostanmes for the cluster nodes.
+     * Set to true if the store should use a cluster. {@link #host} will be split on ',', and the resulting strings
+     * will be used as hostnames for the cluster nodes.
      */
     private boolean redisCluster;
 
     /**
-     * Set to true if a {@link JedisSentinelPool} should be used. {@link #host} will be split on ',', and the
+     * Set to true if the store should find its master through sentinels. {@link #host} will be split on ',', and the
      * resulting strings will be used as hostnames for the sentinel nodes. {@link #masterGroupName} will be
      * used as the master group name.
      */
@@ -207,7 +220,7 @@ public class RedisJobStore implements JobStore {
      */
     @SuppressWarnings("deprecation")
     public RedisJobStore setJedisCluster(JedisCluster jedisCluster) {
-        this.jedisCluster = jedisCluster;
+        this.client = jedisCluster;
         return this;
     }
 
@@ -244,10 +257,12 @@ public class RedisJobStore implements JobStore {
      * @param signaler schedule signaler object
      */
     @Override
-    @SuppressWarnings("deprecation")
     public void initialize(ClassLoadHelper loadHelper, SchedulerSignaler signaler) throws SchedulerConfigException {
         final RedisJobStoreSchema redisSchema = new RedisJobStoreSchema(keyPrefix, keyDelimiter);
 
+        // Jackson deprecates setSerializationInclusion() in favour of setDefaultPropertyInclusion(); the store has
+        // always used it, and moving off it isn't part of moving to jedis's new clients
+        @SuppressWarnings("deprecation")
         ObjectMapper mapper = new ObjectMapper()
                 .addMixIn(CronTrigger.class, CronTriggerMixin.class)
                 .addMixIn(SimpleTrigger.class, TriggerMixin.class)
@@ -259,35 +274,52 @@ public class RedisJobStore implements JobStore {
           mapper.setTypeFactory(mapper.getTypeFactory().withClassLoader(loadHelper.getClassLoader()));
         }
 
-        // A pool or cluster given through its setter is used as it is; otherwise one is built from the properties
-        if (jedisCluster != null || jedisPool != null) {
+        // A client or pool given through its setter is used as it is; otherwise one is built from the properties
+        if (client != null || jedisPool != null) {
             if (logger.isDebugEnabled()) {
-                logger.debug("Using the " + (jedisCluster != null ? "JedisCluster" : "pool") + " given to the store");
+                logger.debug("Using the " + (client != null ? client.getClass().getSimpleName() : "pool")
+                        + " given to the store");
             }
         } else if (redisCluster) {
-            Set<HostAndPort> nodes = buildNodesSetFromHost();
             ConnectionPoolConfig poolConfig = new ConnectionPoolConfig();
             poolConfig.setMaxTotal(maxTotal);
-            jedisCluster = new JedisCluster(nodes, this.conTimeout, this.soTimeout, this.conRetries, this.password, poolConfig);
+            // As 2.0's JedisCluster was: a command is tried up to conRetries times, for as long as that many replies
+            // could take
+            client = RedisClusterClient.builder()
+                    .nodes(buildNodesSetFromHost())
+                    .clientConfig(DefaultJedisClientConfig.builder().connectionTimeoutMillis(conTimeout)
+                            .socketTimeoutMillis(soTimeout).password(password).build())
+                    .maxAttempts(conRetries)
+                    .maxTotalRetriesDuration(Duration.ofMillis((long) soTimeout * conRetries))
+                    .poolConfig(poolConfig)
+                    .build();
         } else {
-            JedisPoolConfig jedisPoolConfig = new JedisPoolConfig();
-            jedisPoolConfig.setTestOnBorrow(true);
-            jedisPoolConfig.setMaxTotal(maxTotal);
+            // A connection is lent for each operation, and tested as it's lent, as 2.0's pools lent theirs, so one that
+            // Redis has dropped isn't used. jedis's clients lend one for each command, and testing each would double
+            // the round trips. The store sends its commands through a Jedis, which reads replies as RESP2, so the
+            // connection keeps the protocol the server starts with rather than negotiate RESP3.
+            ConnectionPoolConfig poolConfig = new ConnectionPoolConfig();
+            poolConfig.setTestOnBorrow(true);
+            poolConfig.setMaxTotal(maxTotal);
+            DefaultJedisClientConfig.Builder clientConfig = DefaultJedisClientConfig.builder().serverDefaultProtocol()
+                    .connectionTimeoutMillis(conTimeout).socketTimeoutMillis(soTimeout).password(password)
+                    .database(database);
             if (redisSentinel) {
-                Set<HostAndPort> nodes = buildNodesSetFromHost();
-                Set<String> nodesAsStrings = new HashSet<>();
-                for (HostAndPort node : nodes) {
-                    nodesAsStrings.add(node.toString());
-                }
                 if (logger.isDebugEnabled()) {
-                    logger.debug("Instantiating JedisSentinelPool using master " + masterGroupName + " and hosts " + host);
+                    logger.debug("Connecting to master " + masterGroupName + " through sentinels " + host);
                 }
-                jedisPool = new JedisSentinelPool(masterGroupName, nodesAsStrings, jedisPoolConfig, conTimeout, soTimeout, password, database);
+                connectionProvider = new SentineledConnectionProvider(masterGroupName, clientConfig.build(), poolConfig,
+                        buildNodesSetFromHost(), DefaultJedisClientConfig.builder().serverDefaultProtocol().build());
             } else {
                 if (logger.isDebugEnabled()) {
-                    logger.debug("Instantiating JedisPool using host " + host + " and port " + port);
+                    logger.debug("Connecting to host " + host + " and port " + port);
                 }
-                jedisPool = new JedisPool(jedisPoolConfig, host, port, conTimeout, soTimeout, password, database, null, ssl);
+                // jedis deprecates ssl() in favour of sslOptions(), whose defaults build their own SSL context rather
+                // than use the JVM's default socket factory, as ssl() and 2.0's pool did
+                @SuppressWarnings("deprecation")
+                final JedisClientConfig singleNodeConfig = clientConfig.ssl(ssl).build();
+                connectionProvider = new PooledConnectionProvider(new HostAndPort(host, port), singleNodeConfig,
+                        poolConfig);
             }
         }
         storage = new RedisStorage(redisSchema, mapper, signaler, instanceId, lockTimeout);
@@ -369,8 +401,6 @@ public class RedisJobStore implements JobStore {
      * blocked, as the job may still be running, until the check-in lapses. A second call does nothing.</p>
      */
     @Override
-    // JedisCluster is deprecated in favour of RedisClusterClient (#20)
-    @SuppressWarnings("deprecation")
     public void shutdown() {
         synchronized (this) {
             if (shutDown) {
@@ -399,16 +429,30 @@ public class RedisJobStore implements JobStore {
             if (quiet && !acquired.isEmpty()) {
                 releaseAcquiredTriggers();
             }
+            if (client != null) {
+                client.close();
+            }
             if(jedisPool != null){
                 jedisPool.destroy();
             }
-            if (jedisCluster != null) {
-                jedisCluster.close();
+            if (connectionProvider != null) {
+                closeConnectionProvider();
             }
         } finally {
             if (quiet) {
                 operations.writeLock().unlock();
             }
+        }
+    }
+
+    // ConnectionProvider's close() is AutoCloseable's, which may throw a checked exception, though jedis's throw none
+    private void closeConnectionProvider() {
+        try {
+            connectionProvider.close();
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            logger.warn("Could not close the store's connections.", e);
         }
     }
 
@@ -1459,7 +1503,7 @@ public class RedisJobStore implements JobStore {
                 }
             } finally {
                 if (jedis instanceof Jedis) {
-                    // only close if we're not using a JedisCluster instance
+                    // a client lends its own connections, command by command
                     ((Jedis) jedis).close();
                 }
             }
@@ -1467,11 +1511,16 @@ public class RedisJobStore implements JobStore {
     }
 
 
+    /**
+     * Gives a connection for an operation, which the operation closes, or a client, which lends one for each command.
+     */
     private JedisCommands getResource() {
-        if (jedisCluster != null) {
-            return jedisCluster;
-        } else {
+        if (client != null) {
+            return client;
+        } else if (jedisPool != null) {
             return jedisPool.getResource();
+        } else {
+            return new Jedis(connectionProvider.getConnection());
         }
     }
 
