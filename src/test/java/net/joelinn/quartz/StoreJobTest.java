@@ -27,6 +27,7 @@ import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
 import static org.junit.jupiter.api.Assertions.*;
@@ -123,6 +124,53 @@ public class StoreJobTest extends BaseTest{
         assertThat(jobStore.retrieveTrigger(trigger1.getKey()), nullValue());
         assertThat(jobStore.retrieveTrigger(trigger2.getKey()), nullValue());
         assertThat(jedis.get(schema.triggerHashKey(trigger1.getKey())), nullValue());
+    }
+
+    @Test
+    public void aRemovedJobsTriggersLeaveNoData() throws Exception {
+        JobDetail job = getJobDetail("job1", "jobGroup1");
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "triggerGroup1", job.getKey());
+        assertFalse(trigger.getJobDataMap().isEmpty());
+        storeJobAndTriggers(job, trigger);
+        assertTrue(jedis.exists(schema.triggerDataMapHashKey(trigger.getKey())));
+
+        assertTrue(jobStore.removeJob(job.getKey()));
+
+        assertFalse(jedis.exists(schema.triggerDataMapHashKey(trigger.getKey())));
+    }
+
+    @Test
+    public void aRemovedJobLeavesATriggerGroupItShares() throws Exception {
+        JobDetail job = getJobDetail("job1", "jobGroup1");
+        JobDetail otherJob = getJobDetail("job2", "jobGroup1");
+        storeJobAndTriggers(job, getCronTrigger("trigger1", "sharedGroup", job.getKey()),
+                getCronTrigger("trigger2", "ownGroup", job.getKey()));
+        CronTriggerImpl otherTrigger = getCronTrigger("trigger3", "sharedGroup", otherJob.getKey());
+        storeJobAndTriggers(otherJob, otherTrigger);
+
+        assertTrue(jobStore.removeJob(job.getKey()));
+
+        assertThat(jobStore.getTriggerGroupNames(), containsInAnyOrder("sharedGroup"));
+        assertThat(jobStore.getTriggerKeys(GroupMatcher.triggerGroupEquals("sharedGroup")),
+                containsInAnyOrder(otherTrigger.getKey()));
+    }
+
+    /**
+     * Before 2.1, a trigger stored over another for a different job stayed in the old job's set of triggers (#32).
+     */
+    @Test
+    public void aRemovedJobLeavesATriggerMovedToAnotherJob() throws Exception {
+        JobDetail job = getJobDetail("job1", "jobGroup1");
+        JobDetail otherJob = getJobDetail("job2", "jobGroup1");
+        jobStore.storeJob(job, false);
+        CronTriggerImpl moved = getCronTrigger("trigger1", "triggerGroup1", otherJob.getKey());
+        storeJobAndTriggers(otherJob, moved);
+        jedis.sadd(schema.jobTriggersSetKey(job.getKey()), schema.triggerHashKey(moved.getKey()));
+
+        assertTrue(jobStore.removeJob(job.getKey()));
+
+        assertThat(jobStore.retrieveTrigger(moved.getKey()), not(nullValue()));
+        assertThat(jobStore.getTriggersForJob(otherJob.getKey()), hasSize(1));
     }
 
     @Test
@@ -432,6 +480,36 @@ public class StoreJobTest extends BaseTest{
     }
 
     @Test
+    public void aJobThatRequestsRecoveryReadsBackSo() throws Exception {
+        JobDetail job = getJobDetail().getJobBuilder().requestRecovery().build();
+        jobStore.storeJob(job, false);
+
+        assertTrue(jobStore.retrieveJob(job.getKey()).requestsRecovery());
+        assertEquals("true", jedis.hget(schema.jobHashKey(job.getKey()), "requestsRecovery"));
+    }
+
+    @Test
+    public void aJobReplacedByOneThatDoesntRequestRecoveryReadsBackSo() throws Exception {
+        JobDetail job = getJobDetail().getJobBuilder().requestRecovery().build();
+        jobStore.storeJob(job, false);
+
+        jobStore.storeJob(getJobDetail(), true);
+
+        assertFalse(jobStore.retrieveJob(job.getKey()).requestsRecovery());
+    }
+
+    @Test
+    public void aJobReplacedByOneWithNoDescriptionReadsBackWithNone() throws Exception {
+        JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+
+        jobStore.storeJob(job.getJobBuilder().withDescription(null).build(), true);
+
+        assertNull(jobStore.retrieveJob(job.getKey()).getDescription());
+        assertThat(jedis.hgetAll(schema.jobHashKey(job.getKey())), not(hasKey("description")));
+    }
+
+    @Test
     public void storedJobHasNoRenamedField() throws Exception {
         JobDetail job = getJobDetail();
         jobStore.storeJob(job, false);
@@ -450,5 +528,19 @@ public class StoreJobTest extends BaseTest{
 
         assertEquals(job.getJobClass(), retrievedJob.getJobClass());
         assertEquals(job.getDescription(), retrievedJob.getDescription());
+    }
+
+    @Test
+    public void retrieveJobWhoseClassIsMissing() throws Exception {
+        JobDetail job = getJobDetail();
+        jobStore.storeJob(job, false);
+        final String jobHashKey = schema.jobHashKey(job.getKey());
+        assertThat(jedis.hgetAll(jobHashKey), hasKey("jobClass"));
+        jedis.hset(jobHashKey, "jobClass", "net.joelinn.quartz.NoSuchJob");
+
+        // Jackson, not Class.forName(), loads a job's class, and a failure ends as a JobPersistenceException
+        JobPersistenceException e = assertThrows(JobPersistenceException.class,
+                () -> jobStore.retrieveJob(job.getKey()));
+        assertThat(e.getCause().getMessage(), containsString("net.joelinn.quartz.NoSuchJob"));
     }
 }

@@ -16,13 +16,17 @@
 // Modifications copyright (C) 2026 Logic Squad.
 package net.joelinn.quartz.jobstore;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.quartz.Calendar;
 import org.quartz.*;
 import org.quartz.impl.JobDetailImpl;
 import org.quartz.impl.matchers.GroupMatcher;
+import org.quartz.impl.triggers.SimpleTriggerImpl;
 import org.quartz.spi.OperableTrigger;
 import org.quartz.spi.SchedulerSignaler;
+import org.quartz.spi.TriggerFiredBundle;
 import org.quartz.spi.TriggerFiredResult;
 import org.quartz.utils.ClassUtils;
 import org.slf4j.Logger;
@@ -33,16 +37,28 @@ import redis.clients.jedis.resps.Tuple;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 /**
  * Joe Linn
  * 7/16/2014
+ * @param <T> the commands of the Redis client that the storage uses: a single node's or a cluster's
  */
 public abstract class AbstractRedisStorage<T extends JedisCommands> {
     private static final Logger logger = LoggerFactory.getLogger(AbstractRedisStorage.class);
 
+    /**
+     * Name of the trigger hash property which stores the trigger's class
+     */
     protected static final String TRIGGER_CLASS = "trigger_class";
+    /**
+     * Name of the calendar hash property which stores the calendar's class
+     */
     protected static final String CALENDAR_CLASS = "calendar_class";
+    /**
+     * Name of the calendar hash property which stores the calendar, as JSON
+     */
     protected static final String CALENDAR_JSON = "calendar_json";
 
     /**
@@ -53,21 +69,89 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * Name of trigger hash property which stores the trigger's last fire time
      */
     protected static final String TRIGGER_PREVIOUS_FIRE_TIME = "previousFireTime";
+    /**
+     * Name of trigger hash property which stores the number of times a trigger has fired, for the triggers that count
+     */
+    protected static final String TRIGGER_TIMES_TRIGGERED = "timesTriggered";
+    /**
+     * Name of trigger hash property which stores the name of the trigger's calendar, for a trigger that has one
+     */
+    protected static final String TRIGGER_CALENDAR_NAME = "calendarName";
+    /**
+     * Name of the trigger hash property which stores the name of the trigger's job
+     */
+    protected static final String TRIGGER_JOB_NAME = "jobName";
+    /**
+     * Name of the trigger hash property which stores the group of the trigger's job
+     */
+    protected static final String TRIGGER_JOB_GROUP = "jobGroup";
 
+    /**
+     * The states in which a trigger waits for its next fire time, which is its score
+     */
+    private static final List<RedisTriggerState> SCHEDULED_STATES = List.of(RedisTriggerState.WAITING,
+            RedisTriggerState.PAUSED, RedisTriggerState.BLOCKED, RedisTriggerState.PAUSED_BLOCKED);
+
+    /**
+     * The schema, which gives the store's keys
+     */
     protected final RedisJobStoreSchema redisSchema;
 
+    /**
+     * Converts jobs, triggers and calendars to and from their stored form
+     */
     protected final ObjectMapper mapper;
 
+    /**
+     * Tells the scheduler of misfires, and of triggers that will fire no more
+     */
     protected final SchedulerSignaler signaler;
 
+    /**
+     * The scheduler's instance id
+     */
     protected final String schedulerInstanceId;
 
+    /**
+     * Identifies this run of the scheduler, the store's life from its start to its shutdown: the instance id, and a
+     * UUID. The run checks in, locks the triggers it acquires and blocks the non-concurrent jobs it runs under this
+     * id, so that a scheduler restarted, or another given the same instance id, is another run, and what a run held
+     * is released once it stops checking in.
+     */
+    protected final String runId;
+
+    /** How many triggers this run has acquired, from which each firing gets a fire instance id of its own */
+    private final AtomicLong firings = new AtomicLong();
+
+    /** The fields of a firing's record in {@link RedisJobStoreSchema#firedTriggersHashKey()} */
+    private static final String FIRING_RUN = "run";
+    private static final String FIRING_TRIGGER_NAME = "triggerName";
+    private static final String FIRING_TRIGGER_GROUP = "triggerGroup";
+    private static final String FIRING_JOB_NAME = "jobName";
+    private static final String FIRING_JOB_GROUP = "jobGroup";
+    private static final String FIRING_FIRE_TIME = "fireTime";
+    private static final String FIRING_SCHEDULED_FIRE_TIME = "scheduledFireTime";
+    private static final String FIRING_PRIORITY = "priority";
+
+    /**
+     * How long, in milliseconds, the store's lock lasts if the scheduler holding it doesn't release it
+     */
     protected final int lockTimeout;
 
+    /**
+     * How long, in milliseconds, a scheduler's lock on a trigger it acquired lasts, and so how often triggers whose
+     * locks have expired are released, besides whenever a scheduler stops checking in
+     */
     protected final int TRIGGER_LOCK_TIMEOUT = 10 * 60 * 1000;  // 10 minutes in milliseconds
 
+    /**
+     * How late, in milliseconds, a trigger may be to fire before it has misfired
+     */
     protected int misfireThreshold = 60_000;
 
+    /**
+     * How long, in milliseconds, a scheduler may go without checking in before it's taken as dead
+     */
     protected long clusterCheckInterval = 4 * 60 * 1000;
 
     /**
@@ -75,19 +159,38 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      */
     protected UUID lockValue;
 
+    /**
+     * Creates storage that keeps the store's jobs, triggers and calendars in Redis.
+     * @param redisSchema the schema, which gives the store's keys
+     * @param mapper converts jobs, triggers and calendars to and from their stored form
+     * @param signaler tells the scheduler of misfires, and of triggers that will fire no more
+     * @param schedulerInstanceId the scheduler's instance id
+     * @param lockTimeout how long, in milliseconds, the store's lock lasts if it isn't released
+     */
     public AbstractRedisStorage(RedisJobStoreSchema redisSchema, ObjectMapper mapper, SchedulerSignaler signaler, String schedulerInstanceId, int lockTimeout) {
         this.signaler = signaler;
         this.schedulerInstanceId = schedulerInstanceId;
+        this.runId = schedulerInstanceId + ":" + UUID.randomUUID();
         this.redisSchema = redisSchema;
         this.mapper = mapper;
         this.lockTimeout = lockTimeout;
     }
 
+    /**
+     * Sets how late a trigger may be to fire before it has misfired.
+     * @param misfireThreshold the threshold in milliseconds
+     * @return this storage
+     */
     public AbstractRedisStorage setMisfireThreshold(int misfireThreshold) {
         this.misfireThreshold = misfireThreshold;
         return this;
     }
 
+    /**
+     * Sets how long a scheduler may go without checking in before it's taken as dead.
+     * @param clusterCheckInterval the interval in milliseconds
+     * @return this storage
+     */
     public AbstractRedisStorage setClusterCheckInterval(long clusterCheckInterval) {
         this.clusterCheckInterval = clusterCheckInterval;
         return this;
@@ -95,6 +198,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
 
     /**
      * Attempt to acquire a lock
+     * @param jedis a thread-safe Redis connection
      * @return true if lock was successfully acquired; false otherwise
      */
     public boolean lock(T jedis){
@@ -113,7 +217,20 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jedis a thread-safe Redis connection
      */
     public void waitForLock(T jedis){
+        waitForLock(jedis, () -> false);
+    }
+
+    /**
+     * Attempt to acquire lock, waiting until it is acquired, or until the given condition holds.
+     * @param jedis a thread-safe Redis connection
+     * @param giveUp checked before each wait for the lock: once it holds, waiting stops
+     * @return true if the lock was acquired; false if waiting stopped first
+     */
+    public boolean waitForLock(T jedis, BooleanSupplier giveUp){
         while(!lock(jedis)){
+            if (giveUp.getAsBoolean()) {
+                return false;
+            }
             try {
                 logger.debug("Waiting for Redis lock.");
                 Thread.sleep(randomInt(75, 125));
@@ -121,10 +238,12 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                 logger.error("Interrupted while waiting for lock.", e);
             }
         }
+        return true;
     }
 
     /**
      * Attempt to remove lock
+     * @param jedis a thread-safe Redis connection
      * @return true if lock was successfully removed; false otherwise
      */
     public boolean unlock(T jedis){
@@ -150,8 +269,9 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     /**
      * Clear (delete!) all scheduling data - all {@link Job}s, {@link Trigger}s {@link Calendar}s.
      * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a job or trigger couldn't be removed
      */
-    public void clearAllSchedulingData(T jedis) throws JobPersistenceException, ClassNotFoundException {
+    public void clearAllSchedulingData(T jedis) throws JobPersistenceException {
         // delete triggers
         for (String jobHashKey : jedis.smembers(redisSchema.jobsSet())) {
             removeJob(redisSchema.jobKey(jobHashKey), jedis);
@@ -173,7 +293,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jobDetail the {@link org.quartz.JobDetail} object to be stored
      * @param replaceExisting if true, any existing job with the same group and name as the given job will be overwritten
      * @param jedis a thread-safe Redis connection
-     * @throws org.quartz.ObjectAlreadyExistsException
+     * @throws org.quartz.ObjectAlreadyExistsException if the job exists, and isn't to be replaced
      */
     public abstract void storeJob(JobDetail jobDetail, boolean replaceExisting, T jedis) throws ObjectAlreadyExistsException;
 
@@ -197,10 +317,10 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jobKey the job key detailing the identity of the job to be retrieved
      * @param jedis a thread-safe Redis connection
      * @return the {@link org.quartz.JobDetail} of the desired job
-     * @throws JobPersistenceException if the desired job does not exist
-     * @throws ClassNotFoundException
+     * @throws JobPersistenceException if the job can't be read, as when its class can't be found; a job that doesn't
+     * exist gives null
      */
-    public JobDetail retrieveJob(JobKey jobKey, T jedis) throws JobPersistenceException, ClassNotFoundException{
+    public JobDetail retrieveJob(JobKey jobKey, T jedis) throws JobPersistenceException{
         final String jobHashKey = redisSchema.jobHashKey(jobKey);
         final String jobDataMapHashKey = redisSchema.jobDataMapHashKey(jobKey);
 
@@ -209,7 +329,13 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
             // desired job does not exist
             return null;
         }
-        JobDetailImpl jobDetail = mapper.convertValue(jobDetailMap, JobDetailImpl.class);
+        final JobDetailImpl jobDetail;
+        try {
+            jobDetail = mapper.convertValue(jobDetailMap, JobDetailImpl.class);
+        } catch (IllegalArgumentException e) {
+            // Jackson loads the job's class, and fails this way if it can't be found
+            throw new JobPersistenceException(String.format("Could not read job %s: %s", jobKey, e.getMessage()), e);
+        }
         jobDetail.setKey(jobKey);
 
         final Map<String, String> jobData = jedis.hgetAll(jobDataMapHashKey);
@@ -228,6 +354,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jobKey the job to be removed
      * @param jedis a thread-safe Redis connection
      * @return true if the job was removed; false if it did not exist
+     * @throws JobPersistenceException if one of the job's triggers couldn't be removed
      */
     public abstract boolean removeJob(JobKey jobKey, T jedis) throws JobPersistenceException;
 
@@ -236,8 +363,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param trigger the trigger to be stored
      * @param replaceExisting true if an existing trigger with the same identity should be replaced
      * @param jedis a thread-safe Redis connection
-     * @throws JobPersistenceException
-     * @throws ObjectAlreadyExistsException
+     * @throws JobPersistenceException if the trigger replaced couldn't be removed
+     * @throws ObjectAlreadyExistsException if the trigger exists, and isn't to be replaced
      */
     public abstract void storeTrigger(OperableTrigger trigger, boolean replaceExisting, T jedis) throws JobPersistenceException;
 
@@ -248,8 +375,9 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param triggerKey the key of the trigger to be removed
      * @param jedis a thread-safe Redis connection
      * @return true if the trigger was found and removed
+     * @throws JobPersistenceException if the trigger couldn't be read
      */
-    public boolean removeTrigger(TriggerKey triggerKey, T jedis) throws JobPersistenceException, ClassNotFoundException {
+    public boolean removeTrigger(TriggerKey triggerKey, T jedis) throws JobPersistenceException {
         return removeTrigger(triggerKey, true, jedis);
     }
 
@@ -260,8 +388,38 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      *                            and has no other triggers
      * @param jedis a thread-safe Redis connection
      * @return true if the trigger was found and removed
+     * @throws JobPersistenceException if the trigger couldn't be read
      */
-    protected abstract boolean removeTrigger(TriggerKey triggerKey, boolean removeNonDurableJob, T jedis) throws JobPersistenceException, ClassNotFoundException;
+    protected abstract boolean removeTrigger(TriggerKey triggerKey, boolean removeNonDurableJob, T jedis) throws JobPersistenceException;
+
+    /**
+     * Remove a trigger, leaving its job, durable or not: one about to be replaced, or one of a job being removed.
+     * @param triggerKey the key of the trigger to be removed
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if the trigger couldn't be removed
+     */
+    protected void removeTriggerLeavingJob(TriggerKey triggerKey, T jedis) throws JobPersistenceException {
+        removeTrigger(triggerKey, false, jedis);
+    }
+
+    /**
+     * Remove the triggers of a job being removed, each as {@link #removeTrigger(TriggerKey, JedisCommands)} removes
+     * a trigger. Before 2.1, a trigger stored over another for a different job stayed in the old job's set of triggers
+     * (#32), so one that now names another job is that job's, and stays.
+     * @param jobKey the key of the job being removed
+     * @param triggerHashKeys the hash keys in the job's set of triggers
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger couldn't be removed
+     */
+    protected void removeTriggersOfJob(JobKey jobKey, Set<String> triggerHashKeys, T jedis)
+            throws JobPersistenceException {
+        for (String triggerHashKey : triggerHashKeys) {
+            final List<String> triggersJob = jedis.hmget(triggerHashKey, TRIGGER_JOB_NAME, TRIGGER_JOB_GROUP);
+            if (jobKey.getName().equals(triggersJob.get(0)) && jobKey.getGroup().equals(triggersJob.get(1))) {
+                removeTriggerLeavingJob(redisSchema.triggerKey(triggerHashKey), jedis);
+            }
+        }
+    }
 
     /**
      * Remove (delete) the <code>{@link org.quartz.Trigger}</code> with the
@@ -271,8 +429,9 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param newTrigger the replacement trigger
      * @param jedis a thread-safe Redis connection
      * @return true if the target trigger was found, removed, and replaced
+     * @throws JobPersistenceException if the new trigger is for another job, or a trigger couldn't be read or stored
      */
-    public boolean replaceTrigger(TriggerKey triggerKey, OperableTrigger newTrigger, T jedis) throws JobPersistenceException, ClassNotFoundException {
+    public boolean replaceTrigger(TriggerKey triggerKey, OperableTrigger newTrigger, T jedis) throws JobPersistenceException {
         OperableTrigger oldTrigger = retrieveTrigger(triggerKey, jedis);
         boolean found = oldTrigger != null;
         if(found){
@@ -286,11 +445,79 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
+     * Remove a stored trigger from its calendar's set of triggers, if it has a calendar. Call it before the trigger's
+     * hash is deleted or overwritten, as it reads the calendar's name from there.
+     * @param triggerHashKey the trigger's hash key
+     * @param jedis a thread-safe Redis connection
+     */
+    protected void leaveCalendar(final String triggerHashKey, T jedis) {
+        final String calendarName = jedis.hget(triggerHashKey, TRIGGER_CALENDAR_NAME);
+        if (!isNullOrEmpty(calendarName)) {
+            jedis.srem(redisSchema.calendarTriggersSetKey(calendarName), triggerHashKey);
+        }
+    }
+
+    /**
+     * Give the triggers on a calendar, dropping from its set of triggers any that no longer exist: before 2.1, a
+     * trigger removed stayed in its calendar's set.
+     * @param calendarName the calendar's name
+     * @param jedis a thread-safe Redis connection
+     * @return the hash keys of the triggers on the calendar
+     */
+    protected Set<String> triggersOnCalendar(final String calendarName, T jedis) {
+        final String calendarTriggersSetKey = redisSchema.calendarTriggersSetKey(calendarName);
+        final Set<String> triggerHashKeys = new HashSet<>();
+        for (final String triggerHashKey : jedis.smembers(calendarTriggersSetKey)) {
+            if (jedis.exists(triggerHashKey)) {
+                triggerHashKeys.add(triggerHashKey);
+            } else {
+                jedis.srem(calendarTriggersSetKey, triggerHashKey);
+            }
+        }
+        return triggerHashKeys;
+    }
+
+    /**
+     * Update the triggers on a calendar just stored, as Quartz's {@code RAMJobStore} does. Each trigger's next fire
+     * time follows the calendar, and a trigger waiting for it, paused or blocked waits, in the same state, for the new
+     * time. One acquired fires as acquired, under the new calendar, and one complete or in error stays so. One the
+     * calendar leaves no fire time is complete, as one a misfire leaves none is.
+     * @param calendarName the calendar's name
+     * @param calendar the calendar
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger couldn't be retrieved
+     */
+    protected void updateTriggersOnCalendar(final String calendarName, final Calendar calendar, T jedis)
+            throws JobPersistenceException {
+        for (final String triggerHashKey : triggersOnCalendar(calendarName, jedis)) {
+            final OperableTrigger trigger = retrieveTrigger(redisSchema.triggerKey(triggerHashKey), jedis);
+            trigger.updateWithNewCalendar(calendar, misfireThreshold);
+            final Date nextFireTime = trigger.getNextFireTime();
+            jedis.hset(triggerHashKey, TRIGGER_NEXT_FIRE_TIME,
+                    nextFireTime != null ? Long.toString(nextFireTime.getTime()) : "");
+            for (final RedisTriggerState state : SCHEDULED_STATES) {
+                final String triggerStateKey = redisSchema.triggerStateKey(state);
+                if (jedis.zscore(triggerStateKey, triggerHashKey) != null) {
+                    if (nextFireTime != null) {
+                        // only its score changes: the trigger keeps its state, and any lock
+                        jedis.zadd(triggerStateKey, nextFireTime.getTime(), triggerHashKey);
+                    } else {
+                        setTriggerState(RedisTriggerState.COMPLETED, (double) System.currentTimeMillis(),
+                                triggerHashKey, jedis);
+                        signaler.notifySchedulerListenersFinalized(trigger);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
      * Retrieve a trigger from Redis
      * @param triggerKey the trigger key
      * @param jedis a thread-safe Redis connection
      * @return the requested {@link org.quartz.spi.OperableTrigger} if it exists; null if it does not
-     * @throws JobPersistenceException if the job associated with the retrieved trigger does not exist
+     * @throws JobPersistenceException if the trigger's class can't be found, or the trigger can't be read
      */
     public OperableTrigger retrieveTrigger(TriggerKey triggerKey, T jedis) throws JobPersistenceException{
         final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
@@ -306,7 +533,13 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
             throw new JobPersistenceException(String.format("Could not find class %s for trigger.", triggerMap.get(TRIGGER_CLASS)), e);
         }
         triggerMap.remove(TRIGGER_CLASS);
-        OperableTrigger operableTrigger = (OperableTrigger) mapper.convertValue(triggerMap, triggerClass);
+        final OperableTrigger operableTrigger;
+        try {
+            operableTrigger = (OperableTrigger) mapper.convertValue(triggerMap, triggerClass);
+        } catch (IllegalArgumentException e) {
+            throw new JobPersistenceException(
+                    String.format("Could not read trigger %s: %s", triggerKey, e.getMessage()), e);
+        }
         operableTrigger.setFireInstanceId(schedulerInstanceId + "-" + operableTrigger.getKey() + "-" + operableTrigger.getStartTime().getTime());
         final Map<String, String> jobData = jedis.hgetAll(redisSchema.triggerDataMapHashKey(triggerKey));
         if (jobData != null && !jobData.isEmpty()){
@@ -322,6 +555,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jobKey the job for which to retrieve triggers
      * @param jedis a thread-safe Redis connection
      * @return a list of triggers associated with the given job
+     * @throws JobPersistenceException if a trigger's class can't be found
      */
     public List<OperableTrigger> getTriggersForJob(JobKey jobKey, T jedis) throws JobPersistenceException {
         final String jobTriggerSetKey = redisSchema.jobTriggersSetKey(jobKey);
@@ -342,6 +576,29 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @throws org.quartz.JobPersistenceException if the unset operation failed
      */
     public abstract boolean unsetTriggerState(final String triggerHashKey, T jedis) throws JobPersistenceException;
+
+    /**
+     * Store what firing has changed in the given trigger, other than its next fire time, as {@link #storeTrigger} stores it:
+     * its previous fire time, which is the time this firing was scheduled for, and its number of firings, for a trigger
+     * that counts them, such as a simple trigger. A simple trigger's misfire instructions use the count to work out how
+     * many repeats it has left.
+     * @param trigger a trigger that has just fired
+     * @param triggerHashKey the trigger's hash key
+     * @param jedis a thread-safe Redis connection
+     */
+    protected void storeTriggered(final OperableTrigger trigger, final String triggerHashKey, T jedis) {
+        final Map<String, String> triggerMap = mapper.convertValue(trigger, new TypeReference<HashMap<String, String>>() {});
+        final Map<String, String> fields = new HashMap<>();
+        for (final String field : new String[] {TRIGGER_PREVIOUS_FIRE_TIME, TRIGGER_TIMES_TRIGGERED}) {
+            final String value = triggerMap.get(field);
+            if (value != null) {
+                fields.put(field, value);
+            }
+        }
+        if (!fields.isEmpty()) {
+            jedis.hset(triggerHashKey, fields);
+        }
+    }
 
     /**
      * Set a trigger state by adding the trigger to the relevant sorted set, using its next fire time as the score.
@@ -406,7 +663,8 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param replaceExisting if true, any existing calendar with the same name will be overwritten
      * @param updateTriggers if true, any existing triggers associated with the calendar will be updated
      * @param jedis a thread-safe Redis connection
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if the calendar exists and isn't to be replaced, can't be converted to JSON and
+     * read back, or a trigger on it couldn't be read
      */
     public abstract void storeCalendar(String name, Calendar calendar, boolean replaceExisting, boolean updateTriggers, T jedis) throws JobPersistenceException;
 
@@ -415,6 +673,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param calendarName the name of the calendar to be removed
      * @param jedis a thread-safe Redis connection
      * @return true if a calendar with the given name was found and removed
+     * @throws JobPersistenceException if a trigger is on the calendar
      */
     public abstract boolean removeCalendar(String calendarName, T jedis) throws JobPersistenceException;
 
@@ -423,6 +682,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param name the name of the calendar to be retrieved
      * @param jedis a thread-safe Redis connection
      * @return the desired calendar if it exists; null otherwise
+     * @throws JobPersistenceException if the calendar's class can't be found, or its JSON can't be read
      */
     public Calendar retrieveCalendar(String name, T jedis) throws JobPersistenceException{
         final String calendarHashKey = redisSchema.calendarHashKey(name);
@@ -551,7 +811,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param matcher matcher for the trigger groups to be paused
      * @param jedis a thread-safe Redis connection
      * @return a collection of names of trigger groups which were matched and paused
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if a trigger's state couldn't be changed
      */
     public abstract Collection<String> pauseTriggers(GroupMatcher<TriggerKey> matcher, T jedis) throws JobPersistenceException;
 
@@ -559,6 +819,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * Pause a job by pausing all of its triggers
      * @param jobKey the key of the job to be paused
      * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger couldn't be read, or its state changed
      */
     public void pauseJob(JobKey jobKey, T jedis) throws JobPersistenceException {
         for (OperableTrigger trigger : getTriggersForJob(jobKey, jedis)) {
@@ -572,7 +833,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param groupMatcher the mather which will determine which job group should be paused
      * @param jedis a thread-safe Redis connection
      * @return a collection of names of job groups which have been paused
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if a trigger couldn't be read, or its state changed
      */
     public abstract Collection<String> pauseJobs(GroupMatcher<JobKey> groupMatcher, T jedis) throws JobPersistenceException;
 
@@ -580,6 +841,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * Resume (un-pause) a {@link org.quartz.Trigger}
      * @param triggerKey the key of the trigger to be resumed
      * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if the trigger couldn't be read or stored
      */
     public abstract void resumeTrigger(TriggerKey triggerKey, T jedis) throws JobPersistenceException;
 
@@ -589,7 +851,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param trigger the trigger to check for misfire
      * @param jedis a thread-safe Redis connection
      * @return false if the trigger has misfired; true otherwise
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if the trigger couldn't be stored
      */
     protected boolean applyMisfire(OperableTrigger trigger, T jedis) throws JobPersistenceException {
         long misfireTime = System.currentTimeMillis();
@@ -626,6 +888,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param matcher matcher for the trigger groups to be resumed
      * @param jedis a thread-safe Redis connection
      * @return the names of trigger groups which were resumed
+     * @throws JobPersistenceException if a trigger couldn't be read or stored
      */
     public abstract Collection<String> resumeTriggers(GroupMatcher<TriggerKey> matcher, T jedis) throws JobPersistenceException;
 
@@ -647,6 +910,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * Resume (un-pause) the <code>{@link org.quartz.Job}</code> with the given key.
      * @param jobKey the key of the job to be resumed
      * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger couldn't be read or stored
      */
     public void resumeJob(JobKey jobKey, T jedis) throws JobPersistenceException {
         for (OperableTrigger trigger : getTriggersForJob(jobKey, jedis)) {
@@ -659,12 +923,14 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param matcher the matcher with which to compare job group names
      * @param jedis a thread-safe Redis connection
      * @return the set of job groups which were matched and resumed
+     * @throws JobPersistenceException if a trigger couldn't be read or stored
      */
     public abstract Collection<String> resumeJobs(GroupMatcher<JobKey> matcher, T jedis) throws JobPersistenceException;
 
     /**
      * Pause all triggers - equivalent of calling <code>pauseTriggerGroup(group)</code> on every group.
      * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger's state couldn't be changed
      */
     public void pauseAll(T jedis) throws JobPersistenceException {
         for (String triggerGroupSet : jedis.smembers(redisSchema.triggerGroupsSet())) {
@@ -674,34 +940,31 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
 
     /**
      * Resume (un-pause) all triggers - equivalent of calling <code>resumeTriggerGroup(group)</code> on every group.
+     * No trigger group is paused afterwards, even one paused while it had no triggers.
      * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger couldn't be read or stored
      */
     public void resumeAll(T jedis) throws JobPersistenceException {
-        for (String triggerGroupSet : jedis.smembers(redisSchema.triggerGroupsSet())) {
-            resumeTriggers(GroupMatcher.triggerGroupEquals(redisSchema.triggerGroup(triggerGroupSet)), jedis);
-        }
+        resumeTriggers(GroupMatcher.anyTriggerGroup(), jedis);
     }
 
     /**
-     * Determine if the instance with the given id has been active in the last 4 minutes
-     * @param instanceId the instance to check
+     * Determine if the scheduler run with the given id has checked in within the cluster check interval
+     * @param instanceId the run's id, or the instance id with which an earlier version checked in
      * @param jedis a thread-safe Redis connection
-     * @return true if the instance with the given id has been active in the last 4 minutes
+     * @return true if the run has checked in within the cluster check interval
      */
     protected boolean isActiveInstance(String instanceId, T jedis) {
-        boolean isActive = ( System.currentTimeMillis() - getLastInstanceActiveTime(instanceId, jedis) < clusterCheckInterval);
-        if (!isActive) {
-            removeLastInstanceActiveTime(instanceId, jedis);
-        }
-        return isActive;
+        return System.currentTimeMillis() - getLastInstanceActiveTime(instanceId, jedis) < clusterCheckInterval;
     }
 
     /**
-     * Release triggers from the given current state to the new state if its locking scheduler has not
-     * registered as alive in the last 10 minutes
+     * Release triggers from the given current state to the new state if the lock on them has expired, or the
+     * scheduler holding it hasn't checked in within the cluster check interval
      * @param currentState the current state of the orphaned trigger
      * @param newState the new state of the orphaned trigger
      * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger's state couldn't be changed
      */
     protected void releaseOrphanedTriggers(RedisTriggerState currentState, RedisTriggerState newState, T jedis) throws JobPersistenceException {
         for (Tuple triggerTuple : jedis.zrangeWithScores(redisSchema.triggerStateKey(currentState), 0, -1)) {
@@ -715,19 +978,155 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
-     * Release triggers currently held by schedulers which have ceased to function
+     * Release triggers from the given blocked state to the new state unless their job is blocked by a scheduler run
+     * that has checked in within the cluster check interval, so that a non-concurrent job's triggers stay blocked for
+     * as long as it runs, however long that is, and are released once the run running it stops
+     * @param currentState the blocked state of the triggers to be released
+     * @param newState the state to release them to
      * @param jedis a thread-safe Redis connection
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if a trigger's state couldn't be changed
+     */
+    protected void releaseBlockedTriggers(RedisTriggerState currentState, RedisTriggerState newState, T jedis)
+            throws JobPersistenceException {
+        for (Tuple triggerTuple : jedis.zrangeWithScores(redisSchema.triggerStateKey(currentState), 0, -1)) {
+            final List<String> job = jedis.hmget(triggerTuple.getElement(), TRIGGER_JOB_NAME, TRIGGER_JOB_GROUP);
+            // a trigger whose hash is gone has no job to wait for
+            if (job.get(0) == null
+                    || !isBlockedJob(redisSchema.jobHashKey(new JobKey(job.get(0), job.get(1))), jedis)) {
+                logger.debug(String.format("Changing state of blocked trigger %s from %s to %s.",
+                        triggerTuple.getElement(), currentState, newState));
+                setTriggerState(newState, triggerTuple.getScore(), triggerTuple.getElement(), jedis);
+            }
+        }
+    }
+
+    /**
+     * Release the triggers held by scheduler runs that have stopped checking in: whenever a run's check-in has lapsed,
+     * and otherwise every {@link #TRIGGER_LOCK_TIMEOUT}. An acquired trigger is released if its run has stopped or its
+     * lock has expired, and a blocked trigger if its job isn't blocked by a run that's still checking in. The jobs
+     * that request recovery, and were running in a run that has lapsed, or whose check-in is gone, are run again. A
+     * lapsed run's check-in is then removed. A scheduler restarted is another run, so what it held before the restart
+     * is released once its last run lapses, whatever its instance id.
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger's state couldn't be changed
      */
     protected void releaseTriggersCron(T jedis) throws JobPersistenceException {
-        // has it been more than 10 minutes since we last released orphaned triggers
-        // or is this the first check upon initialization
-        if(isTriggerLockTimeoutExceeded(jedis) || !isActiveInstance(schedulerInstanceId, jedis)){
-            releaseOrphanedTriggers(RedisTriggerState.ACQUIRED, RedisTriggerState.WAITING, jedis);
-            releaseOrphanedTriggers(RedisTriggerState.BLOCKED, RedisTriggerState.WAITING, jedis);
-            releaseOrphanedTriggers(RedisTriggerState.PAUSED_BLOCKED, RedisTriggerState.PAUSED, jedis);
-            settLastTriggerReleaseTime(System.currentTimeMillis(), jedis);
+        final long now = System.currentTimeMillis();
+        final List<String> lapsedRuns = new ArrayList<>();
+        final Map<String, String> checkIns = jedis.hgetAll(redisSchema.lastInstanceActiveTime());
+        for (Map.Entry<String, String> checkIn : checkIns.entrySet()) {
+            if (now - Long.parseLong(checkIn.getValue()) >= clusterCheckInterval) {
+                lapsedRuns.add(checkIn.getKey());
+            }
         }
+        if (!lapsedRuns.isEmpty() || isTriggerLockTimeoutExceeded(jedis)) {
+            releaseOrphanedTriggers(RedisTriggerState.ACQUIRED, RedisTriggerState.WAITING, jedis);
+            releaseBlockedTriggers(RedisTriggerState.BLOCKED, RedisTriggerState.WAITING, jedis);
+            releaseBlockedTriggers(RedisTriggerState.PAUSED_BLOCKED, RedisTriggerState.PAUSED, jedis);
+            recoverJobs(checkIns.keySet(), lapsedRuns, jedis);
+            settLastTriggerReleaseTime(now, jedis);
+        }
+        for (String lapsedRun : lapsedRuns) {
+            removeLastInstanceActiveTime(lapsedRun, jedis);
+        }
+    }
+
+    /**
+     * Record a firing of a job that requests recovery, so that the job is run again if this scheduler run stops before
+     * it completes
+     * @param firing the firing
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if the firing couldn't be recorded
+     */
+    protected void recordFiring(TriggerFiredBundle firing, T jedis) throws JobPersistenceException {
+        if (!firing.getJobDetail().requestsRecovery()) {
+            return;
+        }
+        final OperableTrigger trigger = firing.getTrigger();
+        final Map<String, String> record = new HashMap<>();
+        record.put(FIRING_RUN, runId);
+        record.put(FIRING_TRIGGER_NAME, trigger.getKey().getName());
+        record.put(FIRING_TRIGGER_GROUP, trigger.getKey().getGroup());
+        record.put(FIRING_JOB_NAME, trigger.getJobKey().getName());
+        record.put(FIRING_JOB_GROUP, trigger.getJobKey().getGroup());
+        record.put(FIRING_FIRE_TIME, Long.toString(firing.getFireTime().getTime()));
+        record.put(FIRING_SCHEDULED_FIRE_TIME, Long.toString(firing.getScheduledFireTime().getTime()));
+        record.put(FIRING_PRIORITY, Integer.toString(trigger.getPriority()));
+        try {
+            jedis.hset(redisSchema.firedTriggersHashKey(), trigger.getFireInstanceId(),
+                    mapper.writeValueAsString(record));
+        } catch (JsonProcessingException e) {
+            throw new JobPersistenceException(
+                    String.format("Could not record the firing of trigger %s.", trigger.getKey()), e);
+        }
+    }
+
+    /**
+     * Remove the record of a firing once its job has completed
+     * @param trigger the trigger that fired the job
+     * @param job the job, as it was when the trigger fired it
+     * @param jedis a thread-safe Redis connection
+     */
+    protected void removeFiring(OperableTrigger trigger, JobDetail job, T jedis) {
+        if (job.requestsRecovery() && trigger.getFireInstanceId() != null) {
+            jedis.hdel(redisSchema.firedTriggersHashKey(), trigger.getFireInstanceId());
+        }
+    }
+
+    /**
+     * Run again the jobs that request recovery and were running in scheduler runs that have stopped: those whose
+     * check-in has lapsed, or is gone. As in Quartz's JDBC store, each is run by a trigger of its own in
+     * {@link Scheduler#DEFAULT_RECOVERY_GROUP}, which fires at once, at the time the job was meant to run, with the
+     * data of the trigger that fired the job, and that trigger's name, group and fire times.
+     * @param checkIns the scheduler runs that have checked in
+     * @param lapsedRuns those of them whose check-in has lapsed
+     * @param jedis a thread-safe Redis connection
+     */
+    protected void recoverJobs(Set<String> checkIns, List<String> lapsedRuns, T jedis) {
+        for (Map.Entry<String, String> firing : jedis.hgetAll(redisSchema.firedTriggersHashKey()).entrySet()) {
+            try {
+                final Map<String, String> record = mapper.readValue(firing.getValue(), new TypeReference<>() {});
+                final String run = record.get(FIRING_RUN);
+                if (checkIns.contains(run) && !lapsedRuns.contains(run)) {
+                    continue;
+                }
+                recoverJob(firing.getKey(), record, jedis);
+            } catch (JsonProcessingException | JobPersistenceException | IllegalArgumentException e) {
+                logger.error(String.format("Could not run again the job fired as %s.", firing.getKey()), e);
+            }
+            jedis.hdel(redisSchema.firedTriggersHashKey(), firing.getKey());
+        }
+    }
+
+    private void recoverJob(String fireInstanceId, Map<String, String> firing, T jedis)
+            throws JobPersistenceException {
+        final JobKey jobKey = new JobKey(firing.get(FIRING_JOB_NAME), firing.get(FIRING_JOB_GROUP));
+        if (!jedis.exists(redisSchema.jobHashKey(jobKey))) {
+            logger.warn(String.format("Job %s, fired as %s, no longer exists, so it isn't run again.",
+                    jobKey, fireInstanceId));
+            return;
+        }
+        final TriggerKey triggerKey = new TriggerKey(firing.get(FIRING_TRIGGER_NAME), firing.get(FIRING_TRIGGER_GROUP));
+        final String scheduledFireTime = firing.get(FIRING_SCHEDULED_FIRE_TIME);
+        final SimpleTriggerImpl trigger = new SimpleTriggerImpl();
+        // not the fire instance id: its run id has a colon, the keys' delimiter, which a trigger's name can't have
+        trigger.setKey(new TriggerKey("recover_" + UUID.randomUUID().toString().replace("-", ""),
+                Scheduler.DEFAULT_RECOVERY_GROUP));
+        trigger.setJobKey(jobKey);
+        trigger.setStartTime(new Date(Long.parseLong(scheduledFireTime)));
+        trigger.setMisfireInstruction(SimpleTrigger.MISFIRE_INSTRUCTION_IGNORE_MISFIRE_POLICY);
+        trigger.setPriority(Integer.parseInt(firing.get(FIRING_PRIORITY)));
+        final JobDataMap jobDataMap = new JobDataMap();
+        jobDataMap.putAll(jedis.hgetAll(redisSchema.triggerDataMapHashKey(triggerKey)));
+        jobDataMap.put(Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_NAME, triggerKey.getName());
+        jobDataMap.put(Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_GROUP, triggerKey.getGroup());
+        jobDataMap.put(Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_FIRETIME_IN_MILLISECONDS, firing.get(FIRING_FIRE_TIME));
+        jobDataMap.put(Scheduler.FAILED_JOB_ORIGINAL_TRIGGER_SCHEDULED_FIRETIME_IN_MILLISECONDS, scheduledFireTime);
+        trigger.setJobDataMap(jobDataMap);
+        trigger.computeFirstFireTime(null);
+        storeTrigger(trigger, false, jedis);
+        logger.info(String.format("Job %s, fired as %s by a scheduler that has stopped, is run again by trigger %s.",
+                jobKey, fireInstanceId, trigger.getKey()));
     }
 
     /**
@@ -777,6 +1176,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
 
     /**
      * Set the last time at which this instance was active
+     * @param instanceId the instance's id
      * @param time a unix timestamp in milliseconds
      * @param jedis a thread-safe Redis connection
      */
@@ -815,18 +1215,60 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
     }
 
     /**
-     * Lock the trigger with the given key to the current jobstore instance
+     * Lock the trigger with the given key to this scheduler run
      * @param triggerKey the key of the desired trigger
      * @param jedis a thread-safe Redis connection
      * @return true if lock was acquired successfully; false otherwise
      */
     protected boolean lockTrigger(TriggerKey triggerKey, T jedis){
-        return jedis.set(redisSchema.triggerLockKey(triggerKey), schedulerInstanceId, SetParams.setParams().nx().px(TRIGGER_LOCK_TIMEOUT)).equals("OK");
+        return "OK".equals(jedis.set(redisSchema.triggerLockKey(triggerKey), runId,
+                SetParams.setParams().nx().px(TRIGGER_LOCK_TIMEOUT)));
+    }
+
+    /**
+     * Determine if this scheduler run holds the lock on the given trigger: if it acquired the trigger, and no other
+     * scheduler has since taken this run as stopped and released it
+     * @param triggerKey the key of the trigger
+     * @param jedis a thread-safe Redis connection
+     * @return true if this run holds the trigger's lock
+     */
+    protected boolean holdsTrigger(TriggerKey triggerKey, T jedis) {
+        return runId.equals(jedis.get(redisSchema.triggerLockKey(triggerKey)));
+    }
+
+    /**
+     * Release those of the given triggers that this scheduler run still holds acquired, so that another scheduler can
+     * fire them at once, rather than once this run's check-in lapses
+     * @param triggerKeys the keys of the triggers that this run acquired, and hasn't fired or released
+     * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if a trigger's state couldn't be changed
+     */
+    public void releaseAcquiredTriggers(Collection<TriggerKey> triggerKeys, T jedis) throws JobPersistenceException {
+        for (TriggerKey triggerKey : triggerKeys) {
+            final String triggerHashKey = redisSchema.triggerHashKey(triggerKey);
+            final Double score = jedis.zscore(redisSchema.triggerStateKey(RedisTriggerState.ACQUIRED), triggerHashKey);
+            if (score != null && holdsTrigger(triggerKey, jedis)) {
+                logger.debug(String.format("Releasing trigger %s, acquired by this scheduler.", triggerHashKey));
+                setTriggerState(RedisTriggerState.WAITING, score, triggerHashKey, jedis);
+            }
+        }
+    }
+
+    /**
+     * Check this scheduler run in, so that the other schedulers sharing the store don't take it as stopped
+     * @param jedis a thread-safe Redis connection
+     */
+    public void checkIn(T jedis) {
+        setLastInstanceActiveTime(runId, System.currentTimeMillis(), jedis);
     }
 
     /**
      * Get a handle to the next trigger to be fired, and mark it as 'reserved'
      * by the calling scheduler.
+     * <p>
+     * A trigger that can't be read, or whose job can't be, is put in the error state, and the rest are still
+     * acquired, as in Quartz's JDBC store. Once the cause is fixed, the trigger fires again when it's reset with
+     * {@link org.quartz.Scheduler#resetTriggerFromErrorState(TriggerKey)}.
      *
      * @param noLaterThan If > 0, the JobStore should only return a Trigger
      *                    that will fire no later than the time represented in this value as
@@ -835,13 +1277,14 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param timeWindow    the time window within which the triggers must fire next
      * @param jedis a thread-safe Redis connection
      * @return the acquired triggers
-     * @throws JobPersistenceException
+     * @throws JobPersistenceException if a trigger couldn't be stored
      */
     // zrangeByScoreWithScores() with a limit is deprecated in favour of ZRANGE ... BYSCORE, which needs Redis 6.2
     @SuppressWarnings("deprecation")
-    public List<OperableTrigger> acquireNextTriggers(long noLaterThan, int maxCount, long timeWindow, T jedis) throws JobPersistenceException, ClassNotFoundException {
+    public List<OperableTrigger> acquireNextTriggers(long noLaterThan, int maxCount, long timeWindow, T jedis) throws JobPersistenceException {
+        // This run checks in first, so that it never takes itself as stopped
+        checkIn(jedis);
         releaseTriggersCron(jedis);
-        setLastInstanceActiveTime(schedulerInstanceId, System.currentTimeMillis(), jedis);
         List<OperableTrigger> acquiredTriggers = new ArrayList<>();
         boolean retry;
         do{
@@ -851,7 +1294,13 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                 logger.trace("Current time is {}. Attempting to acquire triggers firing no later than {}", System.currentTimeMillis(), (noLaterThan + timeWindow));
             }
             for (Tuple triggerTuple : jedis.zrangeByScoreWithScores(redisSchema.triggerStateKey(RedisTriggerState.WAITING), 0, (double) (noLaterThan + timeWindow), 0, maxCount)) {
-                OperableTrigger trigger = retrieveTrigger(redisSchema.triggerKey(triggerTuple.getElement()), jedis);
+                final OperableTrigger trigger;
+                try {
+                    trigger = retrieveTrigger(redisSchema.triggerKey(triggerTuple.getElement()), jedis);
+                } catch (JobPersistenceException e) {
+                    setUnreadableTriggerInError(triggerTuple, e, jedis);
+                    continue;
+                }
                 if(applyMisfire(trigger, jedis)){
                     if (logger.isDebugEnabled()) {
                         logger.debug("misfired trigger: " + triggerTuple.getElement());
@@ -865,7 +1314,13 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                     continue;
                 }
                 final String jobHashKey = redisSchema.jobHashKey(trigger.getJobKey());
-                JobDetail job = retrieveJob(trigger.getJobKey(), jedis);
+                final JobDetail job;
+                try {
+                    job = retrieveJob(trigger.getJobKey(), jedis);
+                } catch (JobPersistenceException e) {
+                    setUnreadableTriggerInError(triggerTuple, e, jedis);
+                    continue;
+                }
                 if(job != null && isJobConcurrentExecutionDisallowed(job.getJobClass())){
                     if (logger.isTraceEnabled()) {
                         logger.trace("Attempting to acquire job " + job.getKey() + " with concurrent execution disallowed.");
@@ -883,17 +1338,26 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
                         acquiredJobHashKeysForNoConcurrentExec.add(jobHashKey);
                     }
                 }
-                // acquire the trigger
+                // acquire the trigger, and lock it to this run, so that it's released only if this run stops, and no
+                // other run fires it
                 setTriggerState(RedisTriggerState.ACQUIRED, triggerTuple.getScore(), triggerTuple.getElement(), jedis);
-                if (job != null && isJobConcurrentExecutionDisallowed(job.getJobClass())) {
-                    // setting the trigger state above will have removed any lock which was present, so we need to lock the trigger, again
-                    lockTrigger(trigger.getKey(), jedis);
-                }
+                lockTrigger(trigger.getKey(), jedis);
+                // unique to this firing, which is recorded by it if its job requests recovery
+                trigger.setFireInstanceId(runId + "-" + firings.incrementAndGet());
                 acquiredTriggers.add(trigger);
                 logger.debug(String.format("Trigger %s acquired", triggerTuple.getElement()));
             }
         }while (retry);
         return acquiredTriggers;
+    }
+
+    // As in Quartz's JDBC store, a trigger that can't be read, or whose job can't be, waits in error until it's reset,
+    // rather than stopping every other trigger being acquired
+    private void setUnreadableTriggerInError(Tuple triggerTuple, JobPersistenceException e, T jedis)
+            throws JobPersistenceException {
+        logger.error(String.format("Could not read trigger %s or its job, so it's in error until reset.",
+                triggerTuple.getElement()), e);
+        setTriggerState(RedisTriggerState.ERROR, triggerTuple.getScore(), triggerTuple.getElement(), jedis);
     }
 
     /**
@@ -902,6 +1366,7 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * (reserved).
      * @param trigger the trigger to be released
      * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if the trigger's state couldn't be changed
      */
     public void releaseAcquiredTrigger(OperableTrigger trigger, T jedis) throws JobPersistenceException {
         final String triggerHashKey = redisSchema.triggerHashKey(trigger.getKey());
@@ -925,9 +1390,16 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * if the trigger was not successfully put into the 'executing'
      * state.  Preference is to return an empty list if none of the triggers
      * could be fired.
+     * @throws JobPersistenceException if a trigger, its job or its calendar couldn't be read, or the trigger couldn't
+     * be stored
      */
-    public abstract List<TriggerFiredResult> triggersFired(List<OperableTrigger> triggers, T jedis) throws JobPersistenceException, ClassNotFoundException;
+    public abstract List<TriggerFiredResult> triggersFired(List<OperableTrigger> triggers, T jedis) throws JobPersistenceException;
 
+    /**
+     * Determine if the given job class asks for its job data to be stored after each execution
+     * @param jobClass the job class in question
+     * @return true if the job's data is to be stored after each execution
+     */
     protected boolean isPersistJobDataAfterExecution(Class<? extends Job> jobClass){
         return ClassUtils.isAnnotationPresent(jobClass, PersistJobDataAfterExecution.class);
     }
@@ -943,8 +1415,9 @@ public abstract class AbstractRedisStorage<T extends JedisCommands> {
      * @param jobDetail the job which was completed
      * @param triggerInstCode the status of the completed job
      * @param jedis a thread-safe Redis connection
+     * @throws JobPersistenceException if the trigger couldn't be read, or its state changed
      */
-    public abstract void triggeredJobComplete(OperableTrigger trigger, JobDetail jobDetail, Trigger.CompletedExecutionInstruction triggerInstCode, T jedis) throws JobPersistenceException, ClassNotFoundException;
+    public abstract void triggeredJobComplete(OperableTrigger trigger, JobDetail jobDetail, Trigger.CompletedExecutionInstruction triggerInstCode, T jedis) throws JobPersistenceException;
 
     /**
      * Check if a string is null or empty

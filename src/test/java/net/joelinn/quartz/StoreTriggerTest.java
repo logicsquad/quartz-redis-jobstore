@@ -18,7 +18,6 @@ package net.joelinn.quartz;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import net.joelinn.quartz.jobstore.RedisJobStoreSchema;
-import net.joelinn.quartz.jobstore.AbstractRedisStorage;
 import net.joelinn.quartz.jobstore.RedisStorage;
 import net.joelinn.quartz.jobstore.RedisTriggerState;
 import org.hamcrest.MatcherAssert;
@@ -30,6 +29,8 @@ import org.quartz.impl.triggers.CronTriggerImpl;
 import org.quartz.spi.OperableTrigger;
 import org.quartz.spi.SchedulerSignaler;
 import org.quartz.spi.TriggerFiredResult;
+import redis.clients.jedis.HostAndPort;
+import redis.clients.jedis.RedisClusterClient;
 
 import java.util.*;
 
@@ -37,7 +38,10 @@ import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.collection.IsCollectionWithSize.hasSize;
@@ -72,6 +76,17 @@ public class StoreTriggerTest extends BaseTest{
         String triggerDataMapHashKey = schema.triggerDataMapHashKey(trigger.getKey());
         MatcherAssert.assertThat(jedis.exists(triggerDataMapHashKey), equalTo(true));
         MatcherAssert.assertThat(jedis.hget(triggerDataMapHashKey, "foo"), equalTo("bar"));
+    }
+
+    @Test
+    public void retrieveTriggerWhoseClassIsMissing() throws Exception {
+        CronTriggerImpl trigger = getCronTrigger();
+        jobStore.storeTrigger(trigger, false);
+        jedis.hset(schema.triggerHashKey(trigger.getKey()), "trigger_class", "net.joelinn.quartz.NoSuchTrigger");
+
+        JobPersistenceException e = assertThrows(JobPersistenceException.class,
+                () -> jobStore.retrieveTrigger(trigger.getKey()));
+        assertThat(e.getCause().getMessage(), containsString("net.joelinn.quartz.NoSuchTrigger"));
     }
 
     @Test
@@ -127,6 +142,103 @@ public class StoreTriggerTest extends BaseTest{
         assertThat(jobStore.retrieveTrigger(trigger2.getKey()), nullValue());
         assertThat(jobStore.retrieveJob(job.getKey()), nullValue());
         MatcherAssert.assertThat(jedis.exists(schema.triggerDataMapHashKey(trigger1.getKey())), equalTo(false));
+    }
+
+    @Test
+    public void aReplacedTriggerKeepsNoneOfTheOldTriggersData() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        oldTrigger.getJobDataMap().put("old", "value");
+        storeJobAndTriggers(job, oldTrigger);
+
+        // Quartz's rescheduleJob() replaces a trigger, often with one of the same key
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        newTrigger.getJobDataMap().put("new", "value");
+        assertTrue(jobStore.replaceTrigger(oldTrigger.getKey(), newTrigger));
+
+        assertEquals(Set.copyOf(newTrigger.getJobDataMap().keySet()), Set.copyOf(jobStore.retrieveTrigger(newTrigger.getKey()).getJobDataMap().keySet()));
+    }
+
+    @Test
+    public void aStoredReplacementKeepsNoneOfTheOldTriggersData() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        oldTrigger.getJobDataMap().put("old", "value");
+        storeJobAndTriggers(job, oldTrigger);
+
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        newTrigger.getJobDataMap().put("new", "value");
+        jobStore.storeTrigger(newTrigger, true);
+
+        assertEquals(Set.copyOf(newTrigger.getJobDataMap().keySet()), Set.copyOf(jobStore.retrieveTrigger(newTrigger.getKey()).getJobDataMap().keySet()));
+    }
+
+    @Test
+    public void aStoredReplacementKeepsNoneOfTheOldTriggersFields() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        oldTrigger.setEndTime(new Date(System.currentTimeMillis() + 86_400_000L));
+        assertThat(oldTrigger.getCalendarName(), notNullValue());
+        assertThat(oldTrigger.getDescription(), notNullValue());
+        storeJobAndTriggers(job, oldTrigger);
+
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        newTrigger.setCalendarName(null);
+        newTrigger.setDescription(null);
+        jobStore.storeTrigger(newTrigger, true);
+
+        OperableTrigger stored = jobStore.retrieveTrigger(newTrigger.getKey());
+        assertThat(stored.getCalendarName(), nullValue());
+        assertThat(stored.getEndTime(), nullValue());
+        assertThat(stored.getDescription(), nullValue());
+        assertThat(jobStore.getTriggerGroupNames(), containsInAnyOrder("triggerGroup"));
+    }
+
+    @Test
+    public void aStoredReplacementForAnotherJobLeavesTheOldJob() throws Exception {
+        JobDetail oldJob = getJobDetail("oldJob", "jobGroup");
+        JobDetail newJob = getJobDetail("newJob", "jobGroup");
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", oldJob.getKey());
+        storeJobAndTriggers(oldJob, oldTrigger);
+        jobStore.storeJob(newJob, false);
+
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", newJob.getKey());
+        jobStore.storeTrigger(newTrigger, true);
+
+        assertThat(jobStore.getTriggersForJob(oldJob.getKey()), hasSize(0));
+        assertThat(jobStore.getTriggersForJob(newJob.getKey()), hasSize(1));
+        // as in Quartz's own stores, the old job stays, though it isn't durable and has no triggers left
+        assertThat(jobStore.retrieveJob(oldJob.getKey()), notNullValue());
+        assertTrue(jobStore.removeJob(oldJob.getKey()));
+        assertThat(jobStore.retrieveTrigger(newTrigger.getKey()).getJobKey(), equalTo(newJob.getKey()));
+    }
+
+    @Test
+    public void aStoredReplacementInAPausedGroupIsPaused() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        storeJobAndTriggers(job, oldTrigger);
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("triggerGroup"));
+
+        jobStore.storeTrigger(getCronTrigger("trigger1", "triggerGroup", job.getKey()), true);
+
+        assertThat(jobStore.getTriggerState(oldTrigger.getKey()), equalTo(Trigger.TriggerState.PAUSED));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("triggerGroup"));
+    }
+
+    @Test
+    public void aStoredReplacementWithoutDataDropsTheOldTriggersData() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl oldTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        storeJobAndTriggers(job, oldTrigger);
+
+        // As Scheduler.scheduleJob(job, triggers, true) does
+        CronTriggerImpl newTrigger = getCronTrigger("trigger1", "triggerGroup", job.getKey());
+        newTrigger.setJobDataMap(new JobDataMap());
+        jobStore.storeJobsAndTriggers(Map.of(job, Set.of(newTrigger)), true);
+
+        assertTrue(jobStore.retrieveTrigger(newTrigger.getKey()).getJobDataMap().isEmpty());
+        assertThat(jedis.exists(schema.triggerDataMapHashKey(newTrigger.getKey())), equalTo(false));
     }
 
     @Test
@@ -208,9 +320,6 @@ public class StoreTriggerTest extends BaseTest{
 
     @Test
     public void getTriggerState() throws Exception {
-        SchedulerSignaler signaler = mock(SchedulerSignaler.class);
-        AbstractRedisStorage storageDriver = new RedisStorage(new RedisJobStoreSchema(), new ObjectMapper(), signaler, "scheduler1", 2000);
-
         // attempt to retrieve the state of a non-existent trigger
         Trigger.TriggerState state = jobStore.getTriggerState(new TriggerKey("foobar"));
         assertEquals(Trigger.TriggerState.NONE, state);
@@ -225,7 +334,7 @@ public class StoreTriggerTest extends BaseTest{
         assertEquals(Trigger.TriggerState.NORMAL, state);
 
         // set the trigger's state
-        storageDriver.setTriggerState(RedisTriggerState.WAITING, 500, schema.triggerHashKey(cronTrigger.getKey()), jedis);
+        setTriggerState(RedisTriggerState.WAITING, 500, cronTrigger.getKey());
 
         // the trigger's state should now be NORMAL
         state = jobStore.getTriggerState(cronTrigger.getKey());
@@ -234,9 +343,6 @@ public class StoreTriggerTest extends BaseTest{
 
     @Test
     public void pauseTrigger() throws Exception {
-        SchedulerSignaler signaler = mock(SchedulerSignaler.class);
-        AbstractRedisStorage storageDriver = new RedisStorage(new RedisJobStoreSchema(), new ObjectMapper(), signaler, "scheduler1", 2000);
-
         // store a trigger
         JobDetail job = getJobDetail();
         CronTriggerImpl cronTrigger = getCronTrigger("trigger1", "group1", job.getKey());
@@ -244,21 +350,21 @@ public class StoreTriggerTest extends BaseTest{
         jobStore.storeTrigger(cronTrigger, false);
 
         // set the trigger's state to COMPLETED
-        storageDriver.setTriggerState(RedisTriggerState.COMPLETED, 500, schema.triggerHashKey(cronTrigger.getKey()), jedis);
+        setTriggerState(RedisTriggerState.COMPLETED, 500, cronTrigger.getKey());
         jobStore.pauseTrigger(cronTrigger.getKey());
 
         // trigger's state should not have changed
         assertEquals(Trigger.TriggerState.COMPLETE, jobStore.getTriggerState(cronTrigger.getKey()));
 
         // set the trigger's state to BLOCKED
-        storageDriver.setTriggerState(RedisTriggerState.BLOCKED, 500, schema.triggerHashKey(cronTrigger.getKey()), jedis);
+        setTriggerState(RedisTriggerState.BLOCKED, 500, cronTrigger.getKey());
         jobStore.pauseTrigger(cronTrigger.getKey());
 
         // trigger's state should be PAUSED
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(cronTrigger.getKey()));
 
         // set the trigger's state to ACQUIRED
-        storageDriver.setTriggerState(RedisTriggerState.ACQUIRED, 500, schema.triggerHashKey(cronTrigger.getKey()), jedis);
+        setTriggerState(RedisTriggerState.ACQUIRED, 500, cronTrigger.getKey());
         jobStore.pauseTrigger(cronTrigger.getKey());
 
         // trigger's state should be PAUSED
@@ -297,6 +403,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(pausedTriggerGroups, hasSize(2));
         assertThat(pausedTriggerGroups, containsInAnyOrder("group1", "group2"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("group1", "group2"));
 
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger1.getKey()));
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger2.getKey()));
@@ -315,6 +422,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(pausedGroups, hasSize(2));
         assertThat(pausedGroups, containsInAnyOrder("group1", "foogroup1"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("group1", "foogroup1"));
 
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger1.getKey()));
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger2.getKey()));
@@ -370,6 +478,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(resumedGroups, hasSize(1));
         assertThat(resumedGroups, containsInAnyOrder("group1"));
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
 
         // ensure that the triggers were resumed
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(new TriggerKey("trigger1", "group1")));
@@ -389,6 +498,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(pausedGroups, hasSize(1));
         assertThat(pausedGroups, containsInAnyOrder("group1"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("group1"));
 
         // ensure that the triggers were actually paused
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger1.getKey()));
@@ -399,6 +509,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(resumedGroups, hasSize(1));
         assertThat(resumedGroups, containsInAnyOrder("group1"));
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
 
         // ensure that the triggers were actually resumed
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger1.getKey()));
@@ -418,6 +529,7 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(pausedGroups, hasSize(1));
         assertThat(pausedGroups, containsInAnyOrder("mygroup1"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("mygroup1"));
 
         // ensure that the triggers were actually paused
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger1.getKey()));
@@ -427,9 +539,74 @@ public class StoreTriggerTest extends BaseTest{
 
         assertThat(resumedGroups, hasSize(1));
         assertThat(resumedGroups, containsInAnyOrder("mygroup1"));
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
 
         // ensure that the triggers were actually resumed
         assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger1.getKey()));
+    }
+
+    /**
+     * A trigger stored in a group that was paused and then resumed isn't paused.
+     */
+    @Test
+    public void aTriggerStoredInAResumedGroupIsntPaused() throws Exception {
+        JobDetail job = getJobDetail();
+        storeJobAndTriggers(job, getCronTrigger("trigger1", "group1", job.getKey()));
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("group1"));
+        jobStore.resumeTriggers(GroupMatcher.triggerGroupEquals("group1"));
+
+        CronTriggerImpl trigger2 = getCronTrigger("trigger2", "group1", job.getKey());
+        jobStore.storeTrigger(trigger2, false);
+
+        assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger2.getKey()));
+    }
+
+    /**
+     * A group paused by a matcher other than equals is paused, so a trigger stored in it later is paused too.
+     */
+    @Test
+    public void aTriggerStoredInAGroupPausedByAMatcherIsPaused() throws Exception {
+        JobDetail job = getJobDetail();
+        storeJobAndTriggers(job, getCronTrigger("trigger1", "group1", job.getKey()));
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupStartsWith("group"));
+
+        CronTriggerImpl trigger2 = getCronTrigger("trigger2", "group1", job.getKey());
+        jobStore.storeTrigger(trigger2, false);
+
+        assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger2.getKey()));
+    }
+
+    /**
+     * A group paused while it has no triggers is resumed by a matcher other than equals that matches it.
+     */
+    @Test
+    public void aGroupPausedWhileEmptyIsResumedByAMatcher() throws Exception {
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("emptyGroup"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("emptyGroup"));
+
+        jobStore.resumeTriggers(GroupMatcher.triggerGroupStartsWith("empty"));
+
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger1", "emptyGroup", job.getKey());
+        storeJobAndTriggers(job, trigger);
+        assertEquals(Trigger.TriggerState.NORMAL, jobStore.getTriggerState(trigger.getKey()));
+    }
+
+    /**
+     * resumeAll() leaves no group paused, even one paused while it had no triggers.
+     */
+    @Test
+    public void resumeAllResumesAGroupPausedWhileEmpty() throws Exception {
+        JobDetail job = getJobDetail();
+        storeJobAndTriggers(job, getCronTrigger("trigger1", "group1", job.getKey()));
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("group1"));
+        jobStore.pauseTriggers(GroupMatcher.triggerGroupEquals("emptyGroup"));
+        assertThat(jobStore.getPausedTriggerGroups(), containsInAnyOrder("group1", "emptyGroup"));
+
+        jobStore.resumeAll();
+
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
     }
 
     @Test
@@ -478,6 +655,7 @@ public class StoreTriggerTest extends BaseTest{
 
         // resume all triggers
         jobStore.resumeAll();
+        assertThat(jobStore.getPausedTriggerGroups(), empty());
 
         // ensure that all triggers are again in the NORMAL state
         for (Map.Entry<JobDetail, Set<? extends Trigger>> jobDetailSetEntry : jobsAndTriggers.entrySet()) {
@@ -660,7 +838,71 @@ public class StoreTriggerTest extends BaseTest{
         assertEquals(Trigger.TriggerState.PAUSED, jobStore.getTriggerState(trigger.getKey()));
     }
 
+    @Test
+    public void aTriggerWhoseJobCantBeReadIsPutInErrorAndTheRestAcquired() throws Exception {
+        JobDetail brokenJob = getJobDetail("brokenJob", "group1");
+        CronTriggerImpl brokenTrigger = getCronTrigger("brokenTrigger", "group1", brokenJob.getKey(), "* * * * * ?");
+        JobDetail job = getJobDetail("job", "group1");
+        CronTriggerImpl trigger = getCronTrigger("trigger", "group1", job.getKey(), "* * * * * ?");
+        storeJobAndTriggers(brokenJob, brokenTrigger);
+        storeJobAndTriggers(job, trigger);
+        jedis.hset(schema.jobHashKey(brokenJob.getKey()), "jobClass", "net.joelinn.quartz.NoSuchJob");
+
+        List<OperableTrigger> acquired = jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+
+        assertThat(triggerKeys(acquired), contains(trigger.getKey()));
+        assertEquals(Trigger.TriggerState.ERROR, jobStore.getTriggerState(brokenTrigger.getKey()));
+    }
+
+    @Test
+    public void aTriggerThatCantBeReadIsPutInErrorAndTheRestAcquired() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl brokenTrigger = getCronTrigger("brokenTrigger", "group1", job.getKey(), "* * * * * ?");
+        CronTriggerImpl trigger = getCronTrigger("trigger", "group1", job.getKey(), "* * * * * ?");
+        storeJobAndTriggers(job, brokenTrigger, trigger);
+        jedis.hset(schema.triggerHashKey(brokenTrigger.getKey()), "trigger_class", "net.joelinn.quartz.NoSuchTrigger");
+
+        List<OperableTrigger> acquired = jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+
+        assertThat(triggerKeys(acquired), contains(trigger.getKey()));
+        assertEquals(Trigger.TriggerState.ERROR, jobStore.getTriggerState(brokenTrigger.getKey()));
+    }
+
+    @Test
+    public void aTriggerPutInErrorIsAcquiredOnceItsJobIsFixedAndItIsReset() throws Exception {
+        JobDetail job = getJobDetail();
+        CronTriggerImpl trigger = getCronTrigger("trigger", "group1", job.getKey(), "* * * * * ?");
+        storeJobAndTriggers(job, trigger);
+        final String jobHashKey = schema.jobHashKey(job.getKey());
+        final String jobClass = jedis.hget(jobHashKey, "jobClass");
+        jedis.hset(jobHashKey, "jobClass", "net.joelinn.quartz.NoSuchJob");
+        assertThat(jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0), hasSize(0));
+
+        jedis.hset(jobHashKey, "jobClass", jobClass);
+        jobStore.resetTriggerFromErrorState(trigger.getKey());
+
+        List<OperableTrigger> acquired = jobStore.acquireNextTriggers(System.currentTimeMillis() + 5000, 10, 0);
+        assertThat(triggerKeys(acquired), contains(trigger.getKey()));
+    }
+
     private static List<TriggerKey> triggerKeys(List<OperableTrigger> triggers) {
         return triggers.stream().map(Trigger::getKey).toList();
+    }
+
+    /**
+     * Sets a trigger's state as the store's own storage does for the server in use.
+     */
+    private void setTriggerState(final RedisTriggerState state, final double score, final TriggerKey triggerKey) throws JobPersistenceException {
+        final RedisStorage storage = new RedisStorage(new RedisJobStoreSchema(), new ObjectMapper(),
+                mock(SchedulerSignaler.class), "scheduler1", 2000);
+        final String triggerHashKey = schema.triggerHashKey(triggerKey);
+        if (mode == TestRedisServer.Mode.CLUSTER) {
+            try (RedisClusterClient cluster = RedisClusterClient.builder()
+                    .nodes(Set.of(new HostAndPort(host, port))).build()) {
+                storage.setTriggerState(state, score, triggerHashKey, cluster);
+            }
+        } else {
+            storage.setTriggerState(state, score, triggerHashKey, jedis);
+        }
     }
 }

@@ -23,11 +23,14 @@ import org.quartz.SchedulerConfigException;
 import org.quartz.spi.SchedulerSignaler;
 import org.testcontainers.containers.GenericContainer;
 import redis.clients.jedis.Jedis;
+import redis.clients.jedis.args.ClientType;
 import redis.clients.jedis.exceptions.JedisConnectionException;
 import redis.clients.jedis.params.ClientKillParams;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
+
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -41,6 +44,13 @@ import static org.mockito.Mockito.mock;
  * catch, and not one of jedis's unchecked exceptions.
  */
 public class UnreachableRedisTest extends BaseTest {
+    /**
+     * Runs against a single node only: the tests lose a single node, or a connection to one.
+     */
+    static Stream<TestRedisServer.Mode> modes() {
+        return Stream.of(TestRedisServer.Mode.SINGLE);
+    }
+
     @Test
     public void redisThatIsNotListening() throws Exception {
         final int unused;
@@ -65,6 +75,28 @@ public class UnreachableRedisTest extends BaseTest {
             redis.stop();
             JobPersistenceException e = assertThrows(JobPersistenceException.class, () -> store.retrieveJob(getJobDetail().getKey()));
             assertInstanceOf(JedisConnectionException.class, e.getCause());
+            store.shutdown();
+        }
+    }
+
+    /**
+     * A connection that Redis has dropped, as it drops them all when it restarts, isn't used: the store tests each
+     * connection it borrows for an operation, as 2.0's pool did. A client of jedis's that borrows one for each command
+     * without testing it would fail the next command sent on it.
+     */
+    @Test
+    public void connectionsThatRedisDroppedArentUsed() throws Exception {
+        try (GenericContainer<?> redis = TestRedisServer.newContainer()) {
+            redis.start();
+            final String redisHost = redis.getHost();
+            final int redisPort = redis.getMappedPort(TestRedisServer.REDIS_PORT);
+            RedisJobStore store = initialized(new RedisJobStore(), redisHost, redisPort);
+            store.storeJob(getJobDetail(), false);
+            try (Jedis other = new Jedis(redisHost, redisPort)) {
+                other.clientKill(ClientKillParams.clientKillParams().type(ClientType.NORMAL)
+                        .skipMe(ClientKillParams.SkipMe.YES));
+            }
+            assertNotNull(store.retrieveJob(getJobDetail().getKey()));
             store.shutdown();
         }
     }

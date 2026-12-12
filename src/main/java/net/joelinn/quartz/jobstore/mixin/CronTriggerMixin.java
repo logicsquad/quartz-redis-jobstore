@@ -24,15 +24,37 @@ import org.quartz.CronExpression;
  * 7/15/2014
  */
 public abstract class CronTriggerMixin extends TriggerMixin{
+    /**
+     * Not called: Jackson reads only the mixin's annotations.
+     */
+    public CronTriggerMixin() {
+    }
+
+    /**
+     * Ignored: it's made from the cron expression.
+     * @return a summary of the cron expression
+     */
     @JsonIgnore
     public abstract String getExpressionSummary();
 
+    /**
+     * Ignored, so that the cron expression is read through {@link #setCronExpression(String)}.
+     * @param cron the cron expression
+     */
     @JsonIgnore
     public abstract void setCronExpression(CronExpression cron);
 
+    /**
+     * Reads the cron expression, stored as a string.
+     * @param cronExpression the cron expression
+     */
     @JsonProperty("cronExpression")
     public abstract void setCronExpression(String cronExpression);
 
+    /**
+     * Stores the cron expression as a string.
+     * @return the cron expression
+     */
     @JsonProperty("cronExpression")
     public abstract String getCronExpression();
 

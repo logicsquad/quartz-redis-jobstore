@@ -35,6 +35,11 @@ jobs:
         # The tests' default server, and the oldest that the store is tested
         # against
         server: ['valkey/valkey:9', 'redis:6.0.5']
+        # The build whose coverage report is kept
+        include:
+          - java: '21'
+            server: 'valkey/valkey:9'
+            coverage: true
 
     steps:
       - name: Check out the source code
@@ -53,4 +58,15 @@ jobs:
       - name: Build and test with Maven
         env:
           REDIS_IMAGE: ${{ matrix.server }}
-        run: mvn --batch-mode --no-transfer-progress verify -Dredis.image="$REDIS_IMAGE"
+          COVERAGE: ${{ matrix.coverage && '-Dcoverage' || '' }}
+        run: >-
+          mvn --batch-mode --no-transfer-progress verify -Dredis.image="$REDIS_IMAGE"
+          $COVERAGE
+
+      # For information, rather than as a gate
+      - name: Keep the coverage report
+        if: matrix.coverage
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: target/site/jacoco/

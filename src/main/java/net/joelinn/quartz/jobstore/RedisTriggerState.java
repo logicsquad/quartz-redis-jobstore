@@ -22,12 +22,33 @@ import org.quartz.Trigger;
  * 7/15/2014
  */
 public enum RedisTriggerState {
+    /**
+     * Waiting for its next fire time
+     */
     WAITING("waiting_triggers", Trigger.TriggerState.NORMAL),
+    /**
+     * Paused, by itself or with its group
+     */
     PAUSED("paused_triggers", Trigger.TriggerState.PAUSED),
+    /**
+     * Waiting until its job, which disallows concurrent execution, finishes running
+     */
     BLOCKED("blocked_triggers", Trigger.TriggerState.BLOCKED),
+    /**
+     * Paused, and waiting until its job finishes running
+     */
     PAUSED_BLOCKED("paused_blocked_triggers", Trigger.TriggerState.PAUSED),
+    /**
+     * Acquired by a scheduler, to fire
+     */
     ACQUIRED("acquired_triggers", Trigger.TriggerState.NORMAL),
+    /**
+     * Complete: it will fire no more
+     */
     COMPLETED("completed_triggers", Trigger.TriggerState.COMPLETE),
+    /**
+     * In error: the scheduler can't fire it
+     */
     ERROR("error_triggers", Trigger.TriggerState.ERROR);
 
     private final String key;
@@ -39,14 +60,27 @@ public enum RedisTriggerState {
         this.triggerState = triggerState;
     }
 
+    /**
+     * Gives the name of the sorted set of the triggers in this state, before the store's prefix.
+     * @return the set's name
+     */
     public String getKey() {
         return key;
     }
 
+    /**
+     * Gives this state as Quartz sees it.
+     * @return the Quartz trigger state
+     */
     public Trigger.TriggerState getTriggerState() {
         return triggerState;
     }
 
+    /**
+     * Gives the state whose set of triggers has the given name.
+     * @param key the set's name, as {@link #getKey()} gives it
+     * @return the state, or null if there's none
+     */
     public static RedisTriggerState toState(String key){
         for (RedisTriggerState state : RedisTriggerState.values()) {
             if(state.getKey().equals(key)){
