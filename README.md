@@ -290,8 +290,20 @@ jobs as it starts.
 in place of `net.joelinn:quartz-redis-jobstore`. They keep the package,
 so `org.quartz.jobStore.class` stays as it is, but don't keep both jars
 on the classpath. They store jobs, triggers and calendars in the same
-keys and fields as 1.2.0, so they read what 1.2.0 stored, and 1.2.0
-reads what they store.
+keys and fields as 1.2.0, to which 2.1 adds a job's `requestsRecovery`.
+So they read what 1.2.0 stored, and 1.2.0 reads what they store, but
+for some calendars:
+
+* 1.2.0 didn't store all of a `DailyCalendar`, or of a calendar on a
+  base calendar, so one that it stored can't be read, by it or by any
+  later version. Store it again.
+* 1.2.0 and 2.0 can't read a `CronCalendar`, a `DailyCalendar` or a
+  calendar on a base calendar that 2.1 or later stores, as they couldn't
+  read those they stored themselves.
+
+Upgrade together all the schedulers that share a store, as one on 1.2.0
+or 2.0 releases the triggers that 2.1 and later block while a
+non-concurrent job runs.
 
 They need Java 21 and Quartz 2.5.2. With nothing set, a single node or
 a sentinel's master waits 3,000 ms to connect or for a reply, where
