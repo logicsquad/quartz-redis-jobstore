@@ -220,7 +220,7 @@
                                 </requireJavaVersion>
                                 <!-- The least that the plugins need -->
                                 <requireMavenVersion>
-                                    <version>3.6.3</version>
+                                    <version>3.9.0</version>
                                 </requireMavenVersion>
                             </rules>
                         </configuration>
